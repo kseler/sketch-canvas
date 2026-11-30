@@ -81,7 +81,14 @@ async function withTimeout<T>(timeoutMs: number, call: (signal: AbortSignal) => 
   }
 }
 
-export type CostTrackerOptions = { limits: BudgetLimits; logPath: string; now?: () => Date };
+export type CostTrackerOptions = {
+  limits: BudgetLimits;
+  logPath: string;
+  now?: () => Date;
+  // Also told about every logged call (tracing puts it on the call's run). Must not throw; if it
+  // does, the call's result still counts.
+  onEntry?: (entry: CostEntry) => void;
+};
 
 // A log line as read back at startup. Only what the budget needs; lines that don't fit are skipped.
 const LoggedSpend = z.object({
@@ -90,12 +97,17 @@ const LoggedSpend = z.object({
   roomId: z.string().optional(), // lines written before chunk 2 have none
 });
 
-export function createCostTracker({ limits, logPath, now = () => new Date() }: CostTrackerOptions) {
+export function createCostTracker({ limits, logPath, now = () => new Date(), onEntry }: CostTrackerOptions) {
   const ledger = createLedger(limits, now);
 
   // A failed log write must not throw away a result we already paid for. The in-memory budget
   // is still right; only a restart would miss this call, so say so loudly.
   async function log(entry: CostEntry): Promise<void> {
+    try {
+      onEntry?.(entry);
+    } catch {
+      console.error('cost: onEntry failed');
+    }
     try {
       await appendFile(logPath, `${JSON.stringify(entry)}\n`);
     } catch (error) {

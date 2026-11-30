@@ -91,6 +91,25 @@ describe('paidCall', () => {
     expect(lines[0]).toMatchObject({ usd: 0.02, ok: true });
   });
 
+  it('tells onEntry about each call with the same entry it logs, failed calls included', async () => {
+    const seen: CostEntry[] = [];
+    const t = tracker({ onEntry: (entry) => void seen.push(entry) });
+    await t.paidCall(info, async () => ({ value: 'ok', usd: 0.01, inputTokens: 5, outputTokens: 7 }));
+    await expect(t.paidCall(info, () => Promise.reject(new Error('boom')))).rejects.toThrow('boom');
+    expect(seen).toEqual(await readLog());
+    expect(seen.map((entry) => entry.ok)).toEqual([true, false]);
+  });
+
+  it('still returns the result and logs it when onEntry throws', async () => {
+    const t = tracker({
+      onEntry: () => {
+        throw new Error('tracer broke');
+      },
+    });
+    await expect(t.paidCall(info, async () => ({ value: 'ok', usd: 0.01 }))).resolves.toBe('ok');
+    expect(await readLog()).toHaveLength(1);
+  });
+
   it('still returns the result when the log cannot be written', async () => {
     const t = tracker({ logPath: path.join(dir, 'missing-dir', 'cost-log.jsonl') });
     const value = await t.paidCall(info, async () => ({ value: 'kept', usd: 0.017 }));
