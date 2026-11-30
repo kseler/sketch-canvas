@@ -4,7 +4,7 @@ import { DEFAULT_ALLOWED_ORIGINS } from './config';
 import type { DescribeSketch } from './describeSketch';
 import type { ImageStore } from './imageStore';
 import type { MakePicture } from './picture';
-import { createGenerateRoute, type JobLimits } from './generate';
+import { createGenerateRoute, type JobLimits, type TraceJob } from './generate';
 import type { RoomJobs } from './roomJobs';
 import { createRoomLocks, type RoomLocks } from './roomLocks';
 
@@ -25,6 +25,8 @@ export type AppOptions = {
   isRoomOpen?: (roomId: string) => boolean;
   // The job deadline and how many jobs may run at once; defaults in generate.ts.
   jobLimits?: JobLimits;
+  // Runs each Generate job as one trace (tracing.ts). Without it, jobs aren't traced.
+  traceJob?: TraceJob;
 };
 
 // CORS alone does not stop a request: it only stops the browser from reading the answer, and it
@@ -64,6 +66,7 @@ export function createApp({
   images,
   isRoomOpen = () => true,
   jobLimits,
+  traceJob,
 }: AppOptions): Hono {
   const app = new Hono();
   // Lets the listed origins read our answers. Other sites can't read them, and can't send JSON
@@ -73,7 +76,8 @@ export function createApp({
   // Covers /api/* only: every route that changes something must live under /api.
   app.use('/api/*', postGuard(allowedOrigins));
   app.get('/api/health', (c) => c.json({ ok: true }));
-  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, isRoomOpen, ...(jobLimits ? { limits: jobLimits } : {}) }));
+  const limits = jobLimits ? { limits: jobLimits } : {};
+  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, isRoomOpen, traceJob, ...limits }));
   // A stored picture. Only names our store writes can match (UUID + .png), so no other file can be
   // read. nosniff: browsers must treat it as the PNG we say it is, never guess another type.
   app.get('/api/images/:file', async (c) => {

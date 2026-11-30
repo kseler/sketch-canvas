@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type AppOptions } from './app';
 import { createRoomLocks, type RoomLocks } from './roomLocks';
-import { MAX_SKETCH_BYTES, MAX_SKETCH_SIDE } from './generate';
+import { MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
 import type { BriefOutcome, DescribeSketch } from './describeSketch';
 import { BudgetExceededError } from './budget';
 import { NotBilledError, PaidCallTimeoutError } from './cost';
@@ -85,6 +85,24 @@ describe('POST /api/generate', () => {
     expect(j.started).toEqual(['room-1']);
     await j.settled();
     expect(describeCalls).toEqual([{ roomId: 'room-1', image: { base64: validBody.image, width: 800, height: 600 } }]);
+  });
+
+  it('runs the job inside traceJob (the trace), with its room and id', async () => {
+    const j = fakeJobs();
+    const traced: Array<{ roomId: string; jobId: string }> = [];
+    const traceJob: TraceJob = (job, work) => {
+      traced.push(job);
+      return work();
+    };
+    const res = await testApp({ describeSketch: fakeDescribe, jobs: j.jobs, traceJob }).request('/api/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(validBody),
+    });
+    expect(res.status).toBe(202);
+    await j.settled();
+    expect(traced).toEqual([{ roomId: 'room-1', jobId: 'job-1' }]);
+    expect(j.finished[0]?.outcome).toEqual({ status: 'done', brief: FAKE_BRIEF, picture: false });
   });
 
   it('accepts a sketch at exactly the side limit', async () => {
