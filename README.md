@@ -15,7 +15,6 @@ and guardrails.
      docs/screenshots/result.png. -->
 ![A sketch with the generated picture in the result panel](docs/screenshots/result.png)
 
-Plan (Nov 20-30): https://claude.ai/artifact/KESXp5mW6EfHtRKp4BaW1N
 
 ## Run it
 
