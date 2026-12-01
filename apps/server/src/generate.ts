@@ -5,10 +5,11 @@ import { z } from 'zod';
 import { BudgetExceededError } from './budget';
 import { NotBilledError, PaidCallTimeoutError } from './cost';
 import type { BriefOutcome, DescribeSketch } from './describeSketch';
-import { ImageBlockedError, InvalidImageError } from './generateImage';
+import { DEV_IMAGE_TIER, ImageBlockedError, InvalidImageError } from './generateImage';
 import { ContentFlaggedError, ModerationUnavailableError } from './moderation';
 import { PictureStorageError, type MakePicture } from './picture';
 import { decodeBase64, readPngInfo } from './png';
+import { resultKey, type CachedResult, type ResultCache } from './resultCache';
 import { ROOM_ID } from './roomId';
 import type { JobOutcome, RoomJobs } from './roomJobs';
 import type { RoomLocks } from './roomLocks';
@@ -26,6 +27,9 @@ const MAX_BODY_BYTES = MAX_BASE64_LENGTH + 1_000;
 const GenerateRequest = z.object({
   roomId: z.string().regex(ROOM_ID),
   image: z.string().min(1).max(MAX_BASE64_LENGTH),
+  // Regenerate: the player wants a new picture, so the result cache is not read (the new picture
+  // still replaces the cached one).
+  fresh: z.boolean().optional(),
 });
 
 // The stop code: 16 random bytes as base64url. Given only to whoever started the job (the 202
@@ -37,6 +41,8 @@ const StopRequest = z.object({ stopCode: z.string().regex(STOP_CODE) });
 const tooLarge = { error: 'The sketch is too large.' };
 
 type SketchImage = { base64: string; width: number; height: number };
+// One job's input. `key` is its result-cache key (resultCache.ts).
+type JobInput = { roomId: string; id: string; image: SketchImage; key: string; fresh: boolean };
 
 // No job may hold a room longer than this. The paid calls have their own timeouts (brief 30 s,
 // moderation 10 s, picture 120 s); this also covers the steps that have none (saving the picture,
@@ -54,6 +60,12 @@ export const MAX_RUNNING_JOBS = 8;
 export const ROOM_COOLDOWN_MS = 10_000;
 
 export type TraceJob = Tracing['job'];
+
+// The sketch was exported at canvas size (1 canvas unit = 1 pixel), so the picture belongs over the
+// area the sketch covers. With a region (instant mode) x and y will come from it.
+function areaOf(image: SketchImage) {
+  return { x: 0, y: 0, w: image.width, h: image.height };
+}
 
 export type JobLimits = { jobTimeoutMs: number; maxRunningJobs: number; roomCooldownMs: number };
 export const DEFAULT_JOB_LIMITS: JobLimits = { jobTimeoutMs: JOB_TIMEOUT_MS, maxRunningJobs: MAX_RUNNING_JOBS, roomCooldownMs: ROOM_COOLDOWN_MS };
@@ -138,7 +150,7 @@ function safeFailureFor(error: unknown): string {
   }
 }
 
-// POST /api/generate: { roomId, image: base64 PNG } → 202 { jobId, stopCode }.
+// POST /api/generate: { roomId, image: base64 PNG, fresh? } → 202 { jobId, stopCode }.
 // Checks the request, takes the room's lock and starts a job, then answers at once. The work runs
 // on after the answer: the brief, then (when the server has an image key) the picture. How it
 // went is written into the room's Yjs document (roomJobs.ts), so everyone in the room sees it,
@@ -152,6 +164,8 @@ export function createGenerateRoute({
   jobs,
   describeSketch,
   makePicture,
+  latestPictureId,
+  cache = new Map(),
   isRoomOpen,
   limits = DEFAULT_JOB_LIMITS,
   traceJob = (_job, work) => work(),
@@ -162,6 +176,11 @@ export function createGenerateRoute({
   describeSketch?: DescribeSketch;
   // Without an image key the server stops after the brief.
   makePicture?: MakePicture;
+  // The id of the picture a room shows now (roomImages.ts). Without it nothing is cached (and
+  // without makePicture there is no picture to cache).
+  latestPictureId?: (roomId: string) => string | null;
+  // The result cache (resultCache.ts). Tests pass their own to look inside.
+  cache?: ResultCache;
   // Whether someone has the room open (sync.ts). Nothing is paid for a room nobody is in.
   isRoomOpen: (roomId: string) => boolean;
   // Tests use small values; the server uses the defaults above.
@@ -188,7 +207,7 @@ export function createGenerateRoute({
   // free; the same signal cuts off its paid calls (paidCall) and drops a late picture (picture.ts).
   async function run(
     describe: DescribeSketch,
-    job: { roomId: string; id: string; image: SketchImage },
+    job: JobInput,
     stop: { code: string; signal: AbortSignal },
     release: () => void,
   ): Promise<void> {
@@ -196,6 +215,9 @@ export function createGenerateRoute({
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       try {
+        // Looked up when the job starts, so the trace can say whether it was a cache hit. Inside
+        // the try: if it throws, the job fails and the room is still freed.
+        const hit = findHit(job);
         const deadline = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => reject(new JobTimeoutError()), limits.jobTimeoutMs);
         });
@@ -208,7 +230,9 @@ export function createGenerateRoute({
         // and a picture that arrives that late is still shared; the job already says it failed,
         // and the room is free again. Promise.race also handles a late rejection.
         outcome = await Promise.race([
-          traceJob({ roomId: job.roomId, jobId: job.id }, () => makeOutcome(describe, job, stop.signal)),
+          traceJob({ roomId: job.roomId, jobId: job.id, cacheHit: hit !== undefined }, () =>
+            hit ? Promise.resolve<JobOutcome>({ status: 'done', brief: hit.brief, picture: true }) : makeOutcome(describe, job, stop.signal),
+          ),
           deadline,
           stopped,
         ]);
@@ -235,14 +259,27 @@ export function createGenerateRoute({
     }
   }
 
-  async function makeOutcome(describe: DescribeSketch, { roomId, image }: { roomId: string; image: SketchImage }, signal: AbortSignal): Promise<JobOutcome> {
+  async function makeOutcome(describe: DescribeSketch, { roomId, image, key }: JobInput, signal: AbortSignal): Promise<JobOutcome> {
     const outcome = await describe({ roomId, image, signal });
     if (!outcome.ok) return { status: 'failed', error: OUTCOME_FAILURES[outcome.reason] };
     if (!makePicture) return { status: 'done', brief: outcome.brief, picture: false };
-    // The sketch was exported at canvas size (1 canvas unit = 1 pixel), so the picture belongs
-    // over the area the sketch covers. With a region (instant mode) x and y will come from it.
-    await makePicture({ roomId, brief: outcome.brief, area: { x: 0, y: 0, w: image.width, h: image.height }, signal });
+    const { id, url } = await makePicture({ roomId, brief: outcome.brief, area: areaOf(image), signal });
+    // Only a picture that was made and shared goes in: a failed or stopped picture threw above.
+    // A picture that arrives after the job's deadline is shared (see run) and cached too: it was
+    // paid for, so trying again gets it for free.
+    if (latestPictureId) cache.set(key, { brief: outcome.brief, picture: { id, url } });
     return { status: 'done', brief: outcome.brief, picture: true };
+  }
+
+  // A cache hit: this room already made a picture from this exact sketch, with the same prompts and
+  // settings, and that picture is still the one the room shows. Then there is nothing to make or
+  // share: the job ends done at once, free. If the room has shown another picture since, it is a
+  // miss and a new picture is made (sharing the old one again would add a record for free, so a
+  // script could grow the room's picture log without limit).
+  function findHit({ roomId, key, fresh }: JobInput): CachedResult | undefined {
+    if (fresh || !latestPictureId) return undefined;
+    const cached = cache.get(key);
+    return cached && latestPictureId(roomId) === cached.picture.id ? cached : undefined;
   }
 
   return new Hono().post(
@@ -289,7 +326,9 @@ export function createGenerateRoute({
       // Not awaited: the answer goes out now. run never rejects; the catch is a last guard, because
       // an unhandled rejection would stop the whole server.
       const image = { base64: parsed.data.image, width: png.width, height: png.height };
-      run(describeSketch, { roomId, id: jobId, image }, { code: stopCode, signal: controller.signal }, release).catch(() => {});
+      const key = resultKey({ roomId, sketch: bytes, mode: 'generate', tier: DEV_IMAGE_TIER });
+      const job = { roomId, id: jobId, image, key, fresh: parsed.data.fresh === true };
+      run(describeSketch, job, { code: stopCode, signal: controller.signal }, release).catch(() => {});
       return c.json({ jobId, stopCode }, 202);
     },
   ).post(

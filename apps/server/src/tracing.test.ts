@@ -88,7 +88,7 @@ function pipeline(tracing: ReturnType<typeof createTracing>) {
     })),
   );
   return (roomId: string) =>
-    tracing.job({ roomId, jobId: 'job-1' }, async () => {
+    tracing.job({ roomId, jobId: 'job-1', cacheHit: false }, async () => {
       const brief = await describe({ roomId, image: SKETCH });
       await moderation('a cat, pencil style');
       const picture = await image({ roomId, prompt: 'a cat, pencil style' });
@@ -138,7 +138,7 @@ describe('NO_TRACING', () => {
   it('runs the work and hands back the step functions unchanged', async () => {
     const fn = async (x: number) => x * 2;
     expect(NO_TRACING.step('s', { runType: 'tool', provider: 'p', model: 'm' }, fn)).toBe(fn);
-    await expect(NO_TRACING.job({ roomId: 'r', jobId: 'j' }, async () => 'done')).resolves.toBe('done');
+    await expect(NO_TRACING.job({ roomId: 'r', jobId: 'j', cacheHit: false }, async () => 'done')).resolves.toBe('done');
     expect(() => NO_TRACING.recordCost({} as CostEntry)).not.toThrow();
     await expect(NO_TRACING.flush()).resolves.toBeUndefined();
   });
@@ -169,7 +169,7 @@ describe('createTracing', () => {
     const runs = await sentRuns(sent);
     const job = byName(runs, 'generate job-1');
     expect(job).toMatchObject({ run_type: 'chain', session_name: 'test', inputs: { roomId: 'room-1', jobId: 'job-1' } });
-    expect(job?.extra?.metadata).toMatchObject({ roomId: 'room-1', jobId: 'job-1', mode: 'generate', imageTier: 'low' });
+    expect(job?.extra?.metadata).toMatchObject({ roomId: 'room-1', jobId: 'job-1', cacheHit: false, mode: 'generate', imageTier: 'low' });
     for (const name of ['moderation', 'describe_sketch', 'generate_image']) {
       expect(byName(runs, name)).toMatchObject({ parent_run_id: job?.id, trace_id: job?.id });
     }
@@ -211,7 +211,7 @@ describe('createTracing', () => {
     const step = tracing.step('describe_sketch', { runType: 'llm', provider: 'anthropic', model: 'm' }, async () => {
       throw error;
     });
-    await expect(tracing.job({ roomId: 'r', jobId: 'j' }, () => step(undefined))).rejects.toBe(error);
+    await expect(tracing.job({ roomId: 'r', jobId: 'j', cacheHit: false }, () => step(undefined))).rejects.toBe(error);
     await tracing.flush();
     const runs = await sentRuns(sent);
     expect(byName(runs, 'describe_sketch')?.error).toBe('NotBilledError (HTTP 429 rate_limit_exceeded)');
@@ -223,7 +223,7 @@ describe('createTracing', () => {
     const { fetch, sent } = fakeLangSmith();
     const tracing = createTracing(CONFIG, { fetch });
     const outcome = { status: 'failed', error: 'The AI declined to describe this sketch.' };
-    await expect(tracing.job({ roomId: 'r', jobId: 'j' }, async () => outcome)).resolves.toBe(outcome);
+    await expect(tracing.job({ roomId: 'r', jobId: 'j', cacheHit: false }, async () => outcome)).resolves.toBe(outcome);
     await tracing.flush();
     expect(byName(await sentRuns(sent), 'generate j')?.error).toBe('The AI declined to describe this sketch.');
   });
@@ -260,7 +260,7 @@ describe('createTracing', () => {
     const createChild = vi.spyOn(RunTree.prototype, 'createChild').mockImplementation(() => {
       throw new Error('tracer broke');
     });
-    await expect(tracing.job({ roomId: 'r', jobId: 'j' }, () => tracing.step('s', { runType: 'tool', provider: 'p', model: 'm' }, work)(1))).resolves.toBe(2);
+    await expect(tracing.job({ roomId: 'r', jobId: 'j', cacheHit: false }, () => tracing.step('s', { runType: 'tool', provider: 'p', model: 'm' }, work)(1))).resolves.toBe(2);
     expect(work).toHaveBeenCalledTimes(1);
     createChild.mockRestore();
 

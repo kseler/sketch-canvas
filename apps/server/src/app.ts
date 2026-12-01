@@ -4,6 +4,7 @@ import { DEFAULT_ALLOWED_ORIGINS } from './config';
 import type { DescribeSketch } from './describeSketch';
 import type { ImageStore } from './imageStore';
 import type { MakePicture } from './picture';
+import type { ResultCache } from './resultCache';
 import { createGenerateRoute, type JobLimits, type TraceJob } from './generate';
 import type { RoomJobs } from './roomJobs';
 import { createRoomLocks, type RoomLocks } from './roomLocks';
@@ -19,6 +20,10 @@ export type AppOptions = {
   describeSketch?: DescribeSketch;
   // The image step. Without one (no image key), Generate stops after the brief.
   makePicture?: MakePicture;
+  // The picture a room shows now, for the result cache (generate.ts).
+  latestPictureId?: (roomId: string) => string | null;
+  // The result cache; tests pass their own to look inside. The route makes one otherwise.
+  cache?: ResultCache;
   // Where generated pictures are stored, for GET /api/images/:file.
   images?: ImageStore;
   // Whether someone has the room open (sync.ts isRoomOpen). Tests default to "yes".
@@ -63,6 +68,8 @@ export function createApp({
   jobs,
   describeSketch,
   makePicture,
+  latestPictureId,
+  cache,
   images,
   isRoomOpen = () => true,
   jobLimits,
@@ -77,7 +84,7 @@ export function createApp({
   app.use('/api/*', postGuard(allowedOrigins));
   app.get('/api/health', (c) => c.json({ ok: true }));
   const limits = jobLimits ? { limits: jobLimits } : {};
-  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, isRoomOpen, traceJob, ...limits }));
+  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, latestPictureId, cache, isRoomOpen, traceJob, ...limits }));
   // A stored picture. Only names our store writes can match (UUID + .png), so no other file can be
   // read. nosniff: browsers must treat it as the PNG we say it is, never guess another type.
   app.get('/api/images/:file', async (c) => {
