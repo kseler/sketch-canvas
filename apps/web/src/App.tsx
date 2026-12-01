@@ -102,7 +102,8 @@ export function App() {
 
   // Export the room's sketch and send it to the server. A canvas with no ink (empty, or only eraser
   // strokes on blank paper) is not sent: once the pipeline is built, every request costs money.
-  const generate = async () => {
+  // fresh: Regenerate, which asks for a new picture instead of the cached one.
+  const generate = async ({ fresh = false }: { fresh?: boolean } = {}) => {
     if (!room || sendingRef.current || generating) return;
     const forRoom = room;
     const show = (text: string) => writeNote(forRoom, text);
@@ -121,7 +122,7 @@ export function App() {
         show('Draw something first.');
         return;
       }
-      const reply = await requestGenerate(forRoom.name, sketch);
+      const reply = await requestGenerate(forRoom.name, sketch, { fresh });
       if (reply.ok) {
         setMine({ room: forRoom, id: reply.jobId, stopCode: reply.stopCode });
         // Whoever clicked Generate watches it happen; everyone else gets the Result button's dot.
@@ -192,7 +193,7 @@ export function App() {
               status={note || jobText(job, seenOrMine)}
               failed={!note && shownJob?.status === 'failed'}
               canRegenerate={canGenerate}
-              onRegenerate={() => void generate()}
+              onRegenerate={() => void generate({ fresh: true })}
               onStop={stopCode ? () => void stop() : undefined}
               onClose={closePanel}
             />
