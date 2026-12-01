@@ -66,6 +66,10 @@ real money (about $0.018 per picture at the dev tier).
 - **Result panel:** the person who clicked Generate sees it open next to the canvas with a loading
   animation, then the picture (Regenerate, Download). Everyone else gets a dot on the top bar's
   Result button. While the panel is open, the canvas slides aside and can't be drawn on.
+- **Stop:** while a picture is being made, the person who clicked Generate can stop it. The server
+  cuts off the AI call in progress, frees the room at once and drops a picture that arrives anyway.
+  It saves money only before the picture call starts (the first few seconds); a picture call
+  already under way may still be billed, and stays counted against the caps.
 - **Cost control:** every paid call goes through one wrapper (`paidCall` in
   `apps/server/src/cost.ts`) that reserves the estimated cost against the daily caps before the
   call and logs the real cost to `apps/server/cost-log.jsonl` after it. Today's total is rebuilt
@@ -119,7 +123,6 @@ commits.
 
 ## Next (planned)
 
-- Stop a running generation (for the person who started it).
 - A cache, draft-then-final generation and a cost meter.
 - Evals for the brief and the picture.
 - Later: undo and redo, text, shapes and a select tool.

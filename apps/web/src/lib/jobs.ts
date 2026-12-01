@@ -11,7 +11,9 @@ export type Job =
   | { id: string; status: 'queued' | 'running' }
   // `brief` is null if it didn't survive the checks below; the picture still arrives on its own.
   | { id: string; status: 'done'; brief: Brief | null; picture: boolean }
-  | { id: string; status: 'failed'; error: string };
+  | { id: string; status: 'failed'; error: string }
+  // The person who started it clicked Stop.
+  | { id: string; status: 'stopped' };
 
 // Whether a job is still in progress (Generate stays off for everyone in the room).
 export const isActive = (job: Job | null): boolean => job?.status === 'queued' || job?.status === 'running';
@@ -34,6 +36,8 @@ export function readJob(value: unknown): Job | null {
       const error = cleanText(j.error);
       return { id, status: 'failed', error: error ? capChars(error, 200) : 'Generate failed.' };
     }
+    case 'stopped':
+      return { id, status: 'stopped' };
     default:
       return null;
   }
@@ -62,6 +66,7 @@ export function jobText(job: Job | null, seen: Pick<ReadonlySet<string>, 'has'>)
   if (isActive(job)) return 'Generating...';
   if (!seen.has(job.id)) return '';
   if (job.status === 'failed') return job.error;
+  if (job.status === 'stopped') return 'Stopped.';
   if (job.status !== 'done') return '';
   // No picture means the server has no image key and stopped after the brief.
   return job.picture ? '' : 'This server makes no pictures yet (no image key).';

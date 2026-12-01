@@ -11,7 +11,7 @@ import { useNote } from './hooks/useNote';
 import { usePeople } from './hooks/usePeople';
 import { useRoomName } from './hooks/useRoomName';
 import { exportSketch } from './lib/exportSketch';
-import { requestGenerate } from './lib/generateClient';
+import { requestGenerate, requestStop } from './lib/generateClient';
 import { isActive, jobText } from './lib/jobs';
 import { resultButton, viewedAfterLooking } from './lib/resultButton';
 import { readStrokes } from './lib/strokes';
@@ -67,8 +67,9 @@ export function App() {
   const { job, seen } = jobView;
   const generating = isActive(job);
   // The job this tab started itself, kept apart from `seen` so a peer flashing fake job ids can't
-  // push it out. Tied to this join of the room (the room object), like `seen`.
-  const [mine, setMine] = useState<{ room: Room; id: string } | null>(null);
+  // push it out. Tied to this join of the room (the room object), like `seen`. `stopCode` is what
+  // lets this tab stop it.
+  const [mine, setMine] = useState<{ room: Room; id: string; stopCode: string } | null>(null);
   const seenOrMine = { has: (id: string) => (mine?.room === room && mine.id === id) || seen.has(id) };
 
   // This tab's own message; it steps aside once the room or the job changes (hooks/useNote.ts).
@@ -122,7 +123,7 @@ export function App() {
       }
       const reply = await requestGenerate(forRoom.name, sketch);
       if (reply.ok) {
-        setMine({ room: forRoom, id: reply.jobId });
+        setMine({ room: forRoom, id: reply.jobId, stopCode: reply.stopCode });
         // Whoever clicked Generate watches it happen; everyone else gets the Result button's dot.
         setPanelFor(forRoom);
       }
@@ -138,6 +139,14 @@ export function App() {
   };
 
   const canGenerate = room !== null && !sending && !generating;
+  // Only whoever started the running job can stop it. The shared status then says "Stopped."
+  const stopCode = generating && room && mine?.room === room && mine.id === job?.id ? mine.stopCode : '';
+  const stop = async () => {
+    if (!room || !stopCode) return;
+    const forRoom = room;
+    const error = await requestStop(stopCode);
+    if (error) writeNote(forRoom, error);
+  };
   const shownJob = job && seenOrMine.has(job.id) ? job : null;
 
   return (
@@ -184,6 +193,7 @@ export function App() {
               failed={!note && shownJob?.status === 'failed'}
               canRegenerate={canGenerate}
               onRegenerate={() => void generate()}
+              onStop={stopCode ? () => void stop() : undefined}
               onClose={closePanel}
             />
           </>
