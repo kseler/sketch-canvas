@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { blobToBase64, readGenerateResponse, REQUEST_TIMEOUT_MS, requestGenerate } from './generateClient';
+import { blobToBase64, readGenerateResponse, REQUEST_TIMEOUT_MS, requestGenerate, requestStop } from './generateClient';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -8,10 +8,24 @@ afterEach(() => {
 });
 
 const JOB_ID = '3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b';
+const STOP_CODE = 'AbCdEfGhIjKlMnOpQr_-12';
 
 describe('readGenerateResponse', () => {
   it('reads a 202 reply with a job id as started', () => {
-    expect(readGenerateResponse(202, { jobId: JOB_ID })).toEqual({ ok: true, jobId: JOB_ID });
+    expect(readGenerateResponse(202, { jobId: JOB_ID, stopCode: STOP_CODE })).toEqual({ ok: true, jobId: JOB_ID, stopCode: STOP_CODE });
+  });
+
+  it.each([
+    ['one character too short', 'A'.repeat(21)],
+    ['one character too long', 'A'.repeat(23)],
+    ['a bad character', `${'A'.repeat(21)}+`],
+    ['a trailing newline', `${'A'.repeat(22)}\n`],
+    ['empty', ''],
+    ['a number', 5],
+    ['null', null],
+    ['missing', undefined],
+  ])('turns a stop code that is %s into an empty one, and still reads the job', (_label, stopCode) => {
+    expect(readGenerateResponse(202, { jobId: JOB_ID, stopCode })).toEqual({ ok: true, jobId: JOB_ID, stopCode: '' });
   });
 
   it.each([
@@ -75,10 +89,10 @@ describe('requestGenerate', () => {
   const png = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
 
   it('posts the room id and the base64 sketch as JSON', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ jobId: JOB_ID }), { status: 202 }));
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ jobId: JOB_ID, stopCode: STOP_CODE }), { status: 202 }));
     vi.stubGlobal('fetch', fetchMock);
     const result = await requestGenerate('room-1', png);
-    expect(result).toEqual({ ok: true, jobId: JOB_ID });
+    expect(result).toEqual({ ok: true, jobId: JOB_ID, stopCode: STOP_CODE });
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('/api/generate');
     expect(init.method).toBe('POST');
@@ -159,5 +173,48 @@ describe('requestGenerate', () => {
     await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
     caller.abort();
     expect(await pending).toEqual({ ok: false, error: 'Cancelled.' });
+  });
+});
+
+describe('requestStop', () => {
+  it('posts the stop code as JSON to the stop route and returns null on 204', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await requestStop(STOP_CODE)).toBeNull();
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/generate/stop');
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('Content-Type')).toBe('application/json');
+    expect(JSON.parse(init.body as string)).toEqual({ stopCode: STOP_CODE });
+  });
+
+  it('returns null on 404 (the job was already over; the shared status says how it ended)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{"error":"Nothing to stop."}', { status: 404 })));
+    expect(await requestStop(STOP_CODE)).toBeNull();
+  });
+
+  it.each([400, 403, 413, 500, 502])('returns an error to show for HTTP %i', async (status) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>nope</html>', { status })));
+    expect(await requestStop(STOP_CODE)).toBe(`Could not stop (HTTP ${status}).`);
+  });
+
+  it('returns an error, without throwing, when the network fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    expect(await requestStop(STOP_CODE)).toBe('Could not reach the server.');
+  });
+
+  it('gives up after the request timeout instead of waiting forever', async () => {
+    const timer = new AbortController();
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timer.signal);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      })),
+    );
+    const pending = requestStop(STOP_CODE);
+    expect(timeoutSpy).toHaveBeenCalledWith(REQUEST_TIMEOUT_MS);
+    timer.abort();
+    expect(await pending).toBe('Could not reach the server.');
   });
 });

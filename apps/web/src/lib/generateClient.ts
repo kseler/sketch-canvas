@@ -6,7 +6,8 @@ import { asRecord, capChars, cleanText } from './brief';
 // The answer says only that the job started. How it goes (running, done, failed) reaches every tab
 // in the room through the shared document (lib/jobs.ts), not through this reply, so everyone sees
 // the same thing as the person who clicked.
-export type GenerateResult = { ok: true; jobId: string } | { ok: false; error: string };
+// `stopCode` lets this tab, and only this tab, stop the job (requestStop).
+export type GenerateResult = { ok: true; jobId: string; stopCode: string } | { ok: false; error: string };
 
 // The PNG as base64 without the "data:image/png;base64," prefix.
 export function blobToBase64(blob: Blob): Promise<string> {
@@ -21,12 +22,17 @@ export function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+// Same format as the server's (apps/server/src/generate.ts).
+const STOP_CODE = /^[A-Za-z0-9_-]{22}$/;
+
 // The response is read defensively: a proxy error page or a crashed server must not break the UI.
 export function readGenerateResponse(status: number, body: unknown): GenerateResult {
   const b = asRecord(body);
   // 202 Accepted: the server took the job. Its id is ours to compare, never shown.
   if (status === 202 && typeof b.jobId === 'string' && b.jobId.length > 0 && b.jobId.length <= 64) {
-    return { ok: true, jobId: b.jobId };
+    // Checked before it is sent back: a code the server would refuse is no code.
+    const stopCode = typeof b.stopCode === 'string' && STOP_CODE.test(b.stopCode) ? b.stopCode : '';
+    return { ok: true, jobId: b.jobId, stopCode };
   }
   const error = status >= 400 ? cleanText(b.error) : null;
   return { ok: false, error: error ? capChars(error, 200) : `Generate failed (HTTP ${status}).` };
@@ -64,5 +70,21 @@ export async function requestGenerate(roomId: string, png: Blob, signal?: AbortS
     return stoppedResult(timeout, signal) ?? readGenerateResponse(res.status, body);
   } catch {
     return stoppedResult(timeout, signal) ?? { ok: false, error: 'Could not reach the server.' };
+  }
+}
+
+// Asks the server to stop the job this tab started. Returns an error to show, or null when there is
+// nothing to say: stopped, or already over (404), in which case the shared job status says how it ended.
+export async function requestStop(stopCode: string): Promise<string | null> {
+  try {
+    const res = await fetch('/api/generate/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stopCode }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    return res.ok || res.status === 404 ? null : `Could not stop (HTTP ${res.status}).`;
+  } catch {
+    return 'Could not reach the server.';
   }
 }

@@ -1,4 +1,4 @@
-import { MoreHorizontal, RotateCw, Sparkles, X } from 'lucide-react';
+import { MoreHorizontal, RotateCw, Sparkles, Square, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type * as Y from 'yjs';
 import { PicturePanel } from './PicturePanel';
@@ -14,11 +14,13 @@ type Props = {
   failed: boolean;
   canRegenerate: boolean;
   onRegenerate: () => void;
+  // Set only for whoever started the running job: shows Stop in place of Regenerate.
+  onStop?: () => void;
   onClose: () => void;
 };
 
 // "Generated result": slides in from the right over the pushed-aside canvas (App.module.css).
-export function ResultPanel({ open, images, busy, status, failed, canRegenerate, onRegenerate, onClose }: Props) {
+export function ResultPanel({ open, images, busy, status, failed, canRegenerate, onRegenerate, onStop, onClose }: Props) {
   const closeButton = useRef<HTMLButtonElement>(null);
 
   // Escape closes it, like the overlay and the ✕, unless something on top (the "⋯" menu, the name
@@ -71,10 +73,17 @@ export function ResultPanel({ open, images, busy, status, failed, canRegenerate,
         images={images}
         busy={busy}
         actions={
-          <Button onClick={onRegenerate} disabled={!canRegenerate}>
-            <RotateCw size={18} aria-hidden="true" />
-            {failed ? 'Try again' : 'Regenerate'}
-          </Button>
+          busy && onStop ? (
+            <Button onClick={onStop}>
+              <Square size={16} aria-hidden="true" />
+              Stop
+            </Button>
+          ) : (
+            <Button onClick={onRegenerate} disabled={!canRegenerate}>
+              <RotateCw size={18} aria-hidden="true" />
+              {failed ? 'Try again' : 'Regenerate'}
+            </Button>
+          )
         }
       />
     </aside>

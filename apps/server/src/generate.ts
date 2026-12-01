@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -27,6 +28,11 @@ const GenerateRequest = z.object({
   image: z.string().min(1).max(MAX_BASE64_LENGTH),
 });
 
+// The stop code: 16 random bytes as base64url. Given only to whoever started the job (the 202
+// reply); the job id is in the shared document, so it can't be what lets someone stop a job.
+const STOP_CODE = /^[A-Za-z0-9_-]{22}$/;
+const StopRequest = z.object({ stopCode: z.string().regex(STOP_CODE) });
+
 // Error messages stay short and generic: they say what to fix, not how the server works.
 const tooLarge = { error: 'The sketch is too large.' };
 
@@ -39,18 +45,33 @@ export const JOB_TIMEOUT_MS = 200_000;
 // Jobs running at once on the whole server. The answer no longer waits for the work, so without
 // this a script could start a job in many rooms at once, each holding its sketch (up to ~1.3 MB)
 // in memory. The daily caps still bound the money; this bounds memory and open AI calls.
+// A job leaves the count when it ends, deadline and Stop included, even if its last step (a free
+// moderation check, saving a picture) is still finishing: those short tails aren't counted.
 export const MAX_RUNNING_JOBS = 8;
+// After a job ends (done, failed or stopped), its room waits this long before the next one starts.
+// Slows a Generate → Stop loop, which would otherwise burn through the room's budget in about a
+// minute without anyone seeing a picture. The budget caps still bound the money; this bounds the pace.
+export const ROOM_COOLDOWN_MS = 10_000;
 
 export type TraceJob = Tracing['job'];
 
-export type JobLimits = { jobTimeoutMs: number; maxRunningJobs: number };
-const DEFAULT_JOB_LIMITS: JobLimits = { jobTimeoutMs: JOB_TIMEOUT_MS, maxRunningJobs: MAX_RUNNING_JOBS };
+export type JobLimits = { jobTimeoutMs: number; maxRunningJobs: number; roomCooldownMs: number };
+export const DEFAULT_JOB_LIMITS: JobLimits = { jobTimeoutMs: JOB_TIMEOUT_MS, maxRunningJobs: MAX_RUNNING_JOBS, roomCooldownMs: ROOM_COOLDOWN_MS };
 
 // The whole job ran past JOB_TIMEOUT_MS.
 export class JobTimeoutError extends Error {
   constructor() {
     super('The job took too long.');
     this.name = 'JobTimeoutError';
+  }
+}
+
+// The person who started the job clicked Stop. Not a failure: the job ends as 'stopped'.
+// (Its LangSmith run still shows as an error named JobStoppedError: the work was cut off.)
+export class JobStoppedError extends Error {
+  constructor() {
+    super('The job was stopped.');
+    this.name = 'JobStoppedError';
   }
 }
 
@@ -117,12 +138,15 @@ function safeFailureFor(error: unknown): string {
   }
 }
 
-// POST /api/generate: { roomId, image: base64 PNG } → 202 { jobId }.
+// POST /api/generate: { roomId, image: base64 PNG } → 202 { jobId, stopCode }.
 // Checks the request, takes the room's lock and starts a job, then answers at once. The work runs
 // on after the answer: the brief, then (when the server has an image key) the picture. How it
 // went is written into the room's Yjs document (roomJobs.ts), so everyone in the room sees it,
 // not only the person who clicked. Problems with the request itself (bad sketch, room not open,
-// room busy) are still answered to the person who sent it.
+// room busy or cooling down) are still answered to the person who sent it.
+//
+// POST /api/generate/stop: { stopCode } → 204, or 404 when no running job has that code (it ended
+// already, or the code is wrong; the same answer, so it can't be used to probe for jobs).
 export function createGenerateRoute({
   locks,
   jobs,
@@ -146,10 +170,28 @@ export function createGenerateRoute({
   traceJob?: TraceJob;
 }) {
   let running = 0;
+  // Running jobs by stop code. A job is in here from its start until it ends, however it ends.
+  const stops = new Map<string, AbortController>();
+  // Rooms whose last job ended less than roomCooldownMs ago. Each entry removes itself.
+  const cooling = new Set<string>();
+
+  function coolDown(roomId: string): void {
+    if (limits.roomCooldownMs <= 0) return;
+    cooling.add(roomId);
+    // unref: a pending cooldown must not keep the process alive at shutdown.
+    setTimeout(() => cooling.delete(roomId), limits.roomCooldownMs).unref();
+  }
 
   // The work of one job. Never rejects: every way it can end is written into the job, and the
   // room's lock (and its place among the running jobs) is given back however it ends.
-  async function run(describe: DescribeSketch, job: { roomId: string; id: string; image: SketchImage }, release: () => void): Promise<void> {
+  // `stop` is the job's Stop: when it fires, the job ends at once as 'stopped' and the room is
+  // free; the same signal cuts off its paid calls (paidCall) and drops a late picture (picture.ts).
+  async function run(
+    describe: DescribeSketch,
+    job: { roomId: string; id: string; image: SketchImage },
+    stop: { code: string; signal: AbortSignal },
+    release: () => void,
+  ): Promise<void> {
     let outcome: JobOutcome;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -157,12 +199,21 @@ export function createGenerateRoute({
         const deadline = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => reject(new JobTimeoutError()), limits.jobTimeoutMs);
         });
+        // Listens before the work starts, so on Stop this rejects before the work's own
+        // (cut-off) calls do.
+        const stopped = new Promise<never>((_resolve, reject) => {
+          stop.signal.addEventListener('abort', () => reject(new JobStoppedError()), { once: true });
+        });
         // After the deadline the work may still finish (its paid calls end at their own timeouts),
         // and a picture that arrives that late is still shared; the job already says it failed,
         // and the room is free again. Promise.race also handles a late rejection.
-        outcome = await Promise.race([traceJob({ roomId: job.roomId, jobId: job.id }, () => makeOutcome(describe, job)), deadline]);
+        outcome = await Promise.race([
+          traceJob({ roomId: job.roomId, jobId: job.id }, () => makeOutcome(describe, job, stop.signal)),
+          deadline,
+          stopped,
+        ]);
       } catch (error) {
-        outcome = { status: 'failed', error: safeFailureFor(error) };
+        outcome = error instanceof JobStoppedError ? { status: 'stopped' } : { status: 'failed', error: safeFailureFor(error) };
       } finally {
         clearTimeout(timer);
       }
@@ -177,18 +228,20 @@ export function createGenerateRoute({
         // Nothing more to try; the lock is still given back below.
       }
     } finally {
+      stops.delete(stop.code);
       running -= 1;
+      coolDown(job.roomId);
       release();
     }
   }
 
-  async function makeOutcome(describe: DescribeSketch, { roomId, image }: { roomId: string; image: SketchImage }): Promise<JobOutcome> {
-    const outcome = await describe({ roomId, image });
+  async function makeOutcome(describe: DescribeSketch, { roomId, image }: { roomId: string; image: SketchImage }, signal: AbortSignal): Promise<JobOutcome> {
+    const outcome = await describe({ roomId, image, signal });
     if (!outcome.ok) return { status: 'failed', error: OUTCOME_FAILURES[outcome.reason] };
     if (!makePicture) return { status: 'done', brief: outcome.brief, picture: false };
     // The sketch was exported at canvas size (1 canvas unit = 1 pixel), so the picture belongs
     // over the area the sketch covers. With a region (instant mode) x and y will come from it.
-    await makePicture({ roomId, brief: outcome.brief, area: { x: 0, y: 0, w: image.width, h: image.height } });
+    await makePicture({ roomId, brief: outcome.brief, area: { x: 0, y: 0, w: image.width, h: image.height }, signal });
     return { status: 'done', brief: outcome.brief, picture: true };
   }
 
@@ -215,6 +268,9 @@ export function createGenerateRoute({
       // pictures nobody sees (and dodge the per-room cap by inventing rooms).
       if (!isRoomOpen(roomId)) return c.json({ error: 'Open the room before generating.' }, 409);
 
+      // Checked before the lock, so a refused request takes nothing.
+      if (cooling.has(roomId)) return c.json({ error: 'Wait a few seconds before generating again.' }, 429);
+
       // One generation at a time per room. Taken only for a valid request, and given back when
       // the job ends (run's finally), not when this answer goes out.
       const release = locks.tryAcquire(roomId);
@@ -227,10 +283,25 @@ export function createGenerateRoute({
         throw error; // app.onError: a fixed 500, the error's name in the log
       }
       running += 1;
+      const stopCode = randomBytes(16).toString('base64url');
+      const controller = new AbortController();
+      stops.set(stopCode, controller);
       // Not awaited: the answer goes out now. run never rejects; the catch is a last guard, because
       // an unhandled rejection would stop the whole server.
-      run(describeSketch, { roomId, id: jobId, image: { base64: parsed.data.image, width: png.width, height: png.height } }, release).catch(() => {});
-      return c.json({ jobId }, 202);
+      const image = { base64: parsed.data.image, width: png.width, height: png.height };
+      run(describeSketch, { roomId, id: jobId, image }, { code: stopCode, signal: controller.signal }, release).catch(() => {});
+      return c.json({ jobId, stopCode }, 202);
+    },
+  ).post(
+    '/stop',
+    bodyLimit({ maxSize: 1_000, onError: (c) => c.json(tooLarge, 413) }),
+    async (c) => {
+      const parsed = StopRequest.safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) return c.json({ error: 'Invalid request.' }, 400);
+      const controller = stops.get(parsed.data.stopCode);
+      if (!controller) return c.json({ error: 'Nothing to stop.' }, 404);
+      controller.abort(new JobStoppedError());
+      return c.body(null, 204);
     },
   );
 }

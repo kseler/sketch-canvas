@@ -100,12 +100,14 @@ export type GenerateImageRequest = {
   tier: ImageTier;
   // Instant mode (later): refine an existing image. Not built; passing one is refused.
   image?: Uint8Array;
+  // The job's Stop (generate.ts). It cuts the call off; see PaidCallInfo.signal.
+  signal?: AbortSignal;
 };
 
 export type GenerateImage = (request: GenerateImageRequest) => Promise<GeneratedImage>;
 
 export function createGenerateImage({ client, costs }: { client: ImageClient; costs: CostTracker }): GenerateImage {
-  return ({ roomId, prompt, tier, image }) => {
+  return ({ roomId, prompt, tier, image, signal }) => {
     if (image !== undefined) return Promise.reject(new Error('Image-to-image is not built yet.'));
     // Keeps the estimate an upper bound: a longer prompt would cost more than was reserved.
     if (new TextEncoder().encode(prompt).length > MAX_PROMPT_BYTES) {
@@ -117,8 +119,9 @@ export function createGenerateImage({ client, costs }: { client: ImageClient; co
       outputTokens: MAX_OUTPUT_TOKENS[tier],
     });
     return costs.paidCall(
-      { roomId, kind: 'image', model: IMAGE_MODEL, estimateUsd, timeoutMs: IMAGE_TIMEOUT_MS },
-      async (signal) => {
+      { roomId, kind: 'image', model: IMAGE_MODEL, estimateUsd, timeoutMs: IMAGE_TIMEOUT_MS, signal },
+      // callSignal: fires on the call's timeout or on Stop (paidCall), so it's the one to pass on.
+      async (callSignal) => {
         let response: OpenAI.ImagesResponse;
         try {
           response = await client.generate(
@@ -132,7 +135,7 @@ export function createGenerateImage({ client, costs }: { client: ImageClient; co
               n: 1,
               moderation: 'auto', // OpenAI's own content check stays at its default, never 'low'
             },
-            signal,
+            callSignal,
           );
         } catch (error) {
           const status = isImageNotBilled(error);

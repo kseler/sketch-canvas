@@ -156,3 +156,13 @@ describe('guardJob', () => {
     expect(observers).toBe(1);
   });
 });
+
+describe('createRoomJobs stopped jobs', () => {
+  it('records a stopped job with when it ended and no error or brief', () => {
+    const s = setup();
+    const id = s.jobs.start('room-1');
+    s.tick();
+    s.jobs.finish('room-1', id, { status: 'stopped' });
+    expect(s.job('room-1')).toEqual({ kind: 'job', id, status: 'stopped', startedAt: T0.toISOString(), finishedAt: T1.toISOString() });
+  });
+});

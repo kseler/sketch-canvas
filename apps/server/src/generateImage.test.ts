@@ -312,3 +312,27 @@ describe('not-billed errors carry the provider code', () => {
     expect((error as NotBilledError).code).toBe('insufficient_quota');
   });
 });
+
+describe('createGenerateImage with a stop signal', () => {
+  it('never calls the client when already stopped, and spends nothing', async () => {
+    const s = setup(async () => goodReply());
+    const reason = new Error('stopped');
+    await expect(s.generateImage({ ...request, signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+    expect(s.client.generate).not.toHaveBeenCalled();
+    expect(s.costs.spentUsd()).toBe(0);
+  });
+
+  it('aborts the signal the client received when stopped mid-call', async () => {
+    let seen: AbortSignal | undefined;
+    const s = setup((_body, signal) => {
+      seen = signal;
+      return new Promise<OpenAI.ImagesResponse>(() => {});
+    });
+    const controller = new AbortController();
+    const pending = s.generateImage({ ...request, signal: controller.signal });
+    expect(seen?.aborted).toBe(false);
+    controller.abort(new Error('stop'));
+    await expect(pending).rejects.toThrow('stop');
+    expect(seen?.aborted).toBe(true);
+  });
+});

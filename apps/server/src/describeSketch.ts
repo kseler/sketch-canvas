@@ -95,17 +95,19 @@ export function readBrief(message: Pick<Anthropic.Message, 'stop_reason' | 'cont
   return parsed.success ? { ok: true, brief: parsed.data } : { ok: false, reason: 'invalid' };
 }
 
-export type DescribeSketch = (request: { roomId: string; image: SketchImage }) => Promise<BriefOutcome>;
+// `signal`: the job's Stop (generate.ts). It cuts the call off; see PaidCallInfo.signal.
+export type DescribeSketch = (request: { roomId: string; image: SketchImage; signal?: AbortSignal }) => Promise<BriefOutcome>;
 
 export function createDescribeSketch({ client, costs }: { client: BriefClient; costs: CostTracker }): DescribeSketch {
-  return ({ roomId, image }) => {
+  return ({ roomId, image, signal }) => {
     const estimateUsd = estimateTextUsd(BRIEF_MODEL, {
       inputTokens: imageInputTokens(image.width, image.height) + PROMPT_OVERHEAD_TOKENS,
       maxTokens: BRIEF_MAX_TOKENS,
     });
     return costs.paidCall(
-      { roomId, kind: 'vision', model: BRIEF_MODEL, estimateUsd, timeoutMs: BRIEF_TIMEOUT_MS },
-      async (signal) => {
+      { roomId, kind: 'vision', model: BRIEF_MODEL, estimateUsd, timeoutMs: BRIEF_TIMEOUT_MS, signal },
+      // callSignal: fires on the call's timeout or on Stop (paidCall), so it's the one to pass on.
+      async (callSignal) => {
         let message: Anthropic.Message;
         try {
           message = await client.createMessage(
@@ -126,7 +128,7 @@ export function createDescribeSketch({ client, costs }: { client: BriefClient; c
                 },
               ],
             },
-            signal,
+            callSignal,
           );
         } catch (error) {
           const status = isNotBilled(error);

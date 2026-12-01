@@ -9,7 +9,7 @@ import { SERVER_ORIGIN } from './roomImages';
 //
 // 'queued' is not written yet: a room runs one job at a time and it starts at once. It stays in
 // the type so a queue (or a newer job replacing an older one) can be added without a new format.
-export type JobStatus = 'queued' | 'running' | 'done' | 'failed';
+export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped';
 
 type JobBase = { kind: 'job'; id: string; startedAt: string };
 export type JobRecord =
@@ -17,9 +17,14 @@ export type JobRecord =
   // `picture`: false when the server has no image key and stopped after the brief.
   | (JobBase & { status: 'done'; finishedAt: string; brief: SketchBrief; picture: boolean })
   // `error`: one of our own fixed messages (generate.ts), never text from a model or a provider.
-  | (JobBase & { status: 'failed'; finishedAt: string; error: string });
+  | (JobBase & { status: 'failed'; finishedAt: string; error: string })
+  // The person who started it clicked Stop (generate.ts). Not an error: no message.
+  | (JobBase & { status: 'stopped'; finishedAt: string });
 
-export type JobOutcome = { status: 'done'; brief: SketchBrief; picture: boolean } | { status: 'failed'; error: string };
+export type JobOutcome =
+  | { status: 'done'; brief: SketchBrief; picture: boolean }
+  | { status: 'failed'; error: string }
+  | { status: 'stopped' };
 
 // One map per room, holding one key: the current (or last) job.
 export const JOB_MAP = 'generation';

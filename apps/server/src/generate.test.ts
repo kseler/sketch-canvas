@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type AppOptions } from './app';
 import { createRoomLocks, type RoomLocks } from './roomLocks';
-import { MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
+import { DEFAULT_JOB_LIMITS, MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
 import type { BriefOutcome, DescribeSketch } from './describeSketch';
 import { BudgetExceededError } from './budget';
 import { NotBilledError, PaidCallTimeoutError } from './cost';
@@ -41,7 +41,10 @@ function fakeJobs() {
   return { jobs, started, finished, settled };
 }
 
-const testApp = (options: Partial<AppOptions> = {}) => createApp({ jobs: fakeJobs().jobs, ...options });
+// No room cooldown by default: most tests start jobs in the same room one after another. The
+// cooldown has its own tests.
+const testApp = (options: Partial<AppOptions> = {}) =>
+  createApp({ jobs: fakeJobs().jobs, jobLimits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: 0 }, ...options });
 
 const app = testApp({ describeSketch: fakeDescribe });
 
@@ -81,10 +84,10 @@ describe('POST /api/generate', () => {
       body: JSON.stringify(validBody),
     });
     expect(res.status).toBe(202);
-    expect(await res.json()).toEqual({ jobId: 'job-1' });
+    expect(await res.json()).toEqual({ jobId: 'job-1', stopCode: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/) });
     expect(j.started).toEqual(['room-1']);
     await j.settled();
-    expect(describeCalls).toEqual([{ roomId: 'room-1', image: { base64: validBody.image, width: 800, height: 600 } }]);
+    expect(describeCalls).toEqual([{ roomId: 'room-1', image: { base64: validBody.image, width: 800, height: 600 }, signal: expect.any(AbortSignal) }]);
   });
 
   it('runs the job inside traceJob (the trace), with its room and id', async () => {
@@ -448,7 +451,7 @@ describe('POST /api/generate job outcomes', () => {
     await send(testApp({ describeSketch: fakeDescribe, makePicture, jobs: j.jobs }), { roomId: 'room-7', image: pngBase64(640, 480) });
     await j.settled();
     expect(makePicture).toHaveBeenCalledTimes(1);
-    expect(makePicture).toHaveBeenCalledWith({ roomId: 'room-7', brief: FAKE_BRIEF, area: { x: 0, y: 0, w: 640, h: 480 } });
+    expect(makePicture).toHaveBeenCalledWith({ roomId: 'room-7', brief: FAKE_BRIEF, area: { x: 0, y: 0, w: 640, h: 480 }, signal: expect.any(AbortSignal) });
   });
 
   it('does not make a picture when the brief failed', async () => {
@@ -637,7 +640,7 @@ describe('POST /api/generate job outcomes', () => {
     let finish: (record: ImageRecord) => void = () => {};
     const makePicture: MakePicture = () => new Promise<ImageRecord>((resolve) => { finish = resolve; });
     const j = fakeJobs();
-    const a = testApp({ describeSketch: fakeDescribe, makePicture, locks, jobs: j.jobs, jobLimits: { jobTimeoutMs: 30, maxRunningJobs: 8 } });
+    const a = testApp({ describeSketch: fakeDescribe, makePicture, locks, jobs: j.jobs, jobLimits: { jobTimeoutMs: 30, maxRunningJobs: 8, roomCooldownMs: 0 } });
     expect((await send(a)).status).toBe(202);
     await j.settled();
     expect(j.finished[0]?.outcome).toEqual({ status: 'failed', error: 'The AI took too long. Try again.' });
@@ -655,7 +658,7 @@ describe('POST /api/generate job outcomes', () => {
     const locks = createRoomLocks();
     const acquire = vi.spyOn(locks, 'tryAcquire');
     const j = fakeJobs();
-    const a = testApp({ describeSketch, locks, jobs: j.jobs, jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 2 } });
+    const a = testApp({ describeSketch, locks, jobs: j.jobs, jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 2, roomCooldownMs: 0 } });
 
     expect((await send(a, { ...validBody, roomId: 'room-1' })).status).toBe(202);
     expect((await send(a, { ...validBody, roomId: 'room-2' })).status).toBe(202);
@@ -676,7 +679,7 @@ describe('POST /api/generate job outcomes', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const locks = createRoomLocks();
     const jobs: RoomJobs = { open: () => {}, start: (roomId) => roomId, finish: () => { throw new Error('doc gone'); } };
-    const a = testApp({ describeSketch: fakeDescribe, locks, jobs, jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 1 } });
+    const a = testApp({ describeSketch: fakeDescribe, locks, jobs, jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 1, roomCooldownMs: 0 } });
     expect((await send(a)).status).toBe(202);
     await vi.waitFor(() => expect(locks.isBusy('room-1')).toBe(false));
     expect((await send(a, { ...validBody, roomId: 'room-2' })).status).toBe(202);
@@ -765,5 +768,258 @@ describe('GET /api/images/:file', () => {
     const res = await testApp({ images: store() }).request(`/api/images/${ID}.png`, { headers: { Origin: 'https://evil.example' } });
     expect(res.status).toBe(200);
     expect(res.headers.get('Access-Control-Allow-Origin')).not.toBe('https://evil.example');
+  });
+});
+
+describe('POST /api/generate/stop', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const STOP_CODE = /^[A-Za-z0-9_-]{22}$/;
+  const FOREVER = (): Promise<never> => new Promise<never>(() => {});
+  const sendTo = (a: ReturnType<typeof createApp>, body: unknown = validBody) =>
+    a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const stop = (a: ReturnType<typeof createApp>, body: BodyInit, headers: Record<string, string> = { 'Content-Type': 'application/json' }) =>
+    a.request('/api/generate/stop', { method: 'POST', headers, body });
+  const stopCode = (a: ReturnType<typeof createApp>, code: string) => stop(a, JSON.stringify({ stopCode: code }));
+  const start = async (a: ReturnType<typeof createApp>, body: unknown = validBody) => {
+    const res = await sendTo(a, body);
+    expect(res.status).toBe(202);
+    return (await res.json()) as { jobId: string; stopCode: string };
+  };
+
+  // A describe step that never answers by itself; records the signal it was given.
+  function hangingDescribe() {
+    const signals: AbortSignal[] = [];
+    const describeSketch: DescribeSketch = ({ signal }) => {
+      if (signal) signals.push(signal);
+      return FOREVER();
+    };
+    return { describeSketch, signals };
+  }
+
+  it('answers 204, ends the job as stopped at once and aborts the signal the describe step got', async () => {
+    const j = fakeJobs();
+    const { describeSketch, signals } = hangingDescribe();
+    const a = testApp({ describeSketch, jobs: j.jobs });
+    const { jobId, stopCode: code } = await start(a);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(signals[0]?.aborted).toBe(false);
+
+    const res = await stopCode(a, code);
+    expect(res.status).toBe(204);
+    await j.settled();
+    expect(j.finished).toEqual([{ roomId: 'room-1', jobId, outcome: { status: 'stopped' } }]);
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it('frees the room at once, so a new Generate gets 202 (not 409) while the old work is still pending', async () => {
+    const locks = createRoomLocks();
+    const j = fakeJobs();
+    const { describeSketch } = hangingDescribe();
+    const a = testApp({ describeSketch, locks, jobs: j.jobs });
+    const first = await start(a);
+    expect(locks.isBusy('room-1')).toBe(true);
+    expect((await sendTo(a)).status).toBe(409);
+
+    expect((await stopCode(a, first.stopCode)).status).toBe(204);
+    await vi.waitFor(() => expect(locks.isBusy('room-1')).toBe(false));
+    const second = await start(a);
+    expect(second.jobId).not.toBe(first.jobId);
+  });
+
+  it('aborts the signal given to the picture step and ends as stopped, not failed, when stopped during the picture', async () => {
+    const j = fakeJobs();
+    const locks = createRoomLocks();
+    const signals: AbortSignal[] = [];
+    const makePicture: MakePicture = ({ signal }) => {
+      if (signal) signals.push(signal);
+      return FOREVER();
+    };
+    const a = testApp({ describeSketch: fakeDescribe, makePicture, locks, jobs: j.jobs });
+    const { stopCode: code } = await start(a);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+
+    expect((await stopCode(a, code)).status).toBe(204);
+    await j.settled();
+    expect(j.finished[0]?.outcome).toEqual({ status: 'stopped' });
+    expect(signals[0]?.aborted).toBe(true);
+    expect(locks.isBusy('room-1')).toBe(false);
+  });
+
+  it('records a stopped job once even when the picture step then rejects with the abort reason', async () => {
+    const j = fakeJobs();
+    const makePicture: MakePicture = ({ signal }) =>
+      new Promise<never>((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    const a = testApp({ describeSketch: fakeDescribe, makePicture, jobs: j.jobs });
+    const { stopCode: code } = await start(a);
+    expect((await stopCode(a, code)).status).toBe(204);
+    await j.settled();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(j.finished).toHaveLength(1);
+    expect(j.finished[0]?.outcome).toEqual({ status: 'stopped' });
+  });
+
+  it('gives each job a different stop code, and stopping one leaves another room alone', async () => {
+    const j = fakeJobs();
+    const locks = createRoomLocks();
+    const { describeSketch, signals } = hangingDescribe();
+    const a = testApp({ describeSketch, locks, jobs: j.jobs });
+    const one = await start(a);
+    const two = await start(a, { ...validBody, roomId: 'room-2' });
+    expect(one.stopCode).toMatch(STOP_CODE);
+    expect(two.stopCode).toMatch(STOP_CODE);
+    expect(one.stopCode).not.toBe(two.stopCode);
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+
+    expect((await stopCode(a, one.stopCode)).status).toBe(204);
+    await j.settled();
+    expect(j.finished.map((f) => f.roomId)).toEqual(['room-1']);
+    expect(signals[1]?.aborted).toBe(false);
+    expect(locks.isBusy('room-2')).toBe(true);
+
+    expect((await stopCode(a, two.stopCode)).status).toBe(204);
+    await j.settled(2);
+    expect(j.finished.map((f) => f.roomId)).toEqual(['room-1', 'room-2']);
+  });
+
+  it('answers 404 for a second stop of the same job', async () => {
+    const a = testApp({ describeSketch: hangingDescribe().describeSketch });
+    const { stopCode: code } = await start(a);
+    expect((await stopCode(a, code)).status).toBe(204);
+    const again = await stopCode(a, code);
+    expect(again.status).toBe(404);
+    expect(await again.json()).toEqual({ error: 'Nothing to stop.' });
+  });
+
+  it('answers 404 for a code that was never given out, the same as for a job that ended', async () => {
+    const a = testApp({ describeSketch: hangingDescribe().describeSketch });
+    await start(a);
+    const res = await stopCode(a, 'A'.repeat(22));
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: 'Nothing to stop.' });
+  });
+
+  it('answers 404 for the code of a job that already ended, and does not touch its recorded outcome', async () => {
+    const j = fakeJobs();
+    const a = testApp({ describeSketch: fakeDescribe, jobs: j.jobs });
+    const { stopCode: code } = await start(a);
+    await j.settled();
+    // The code is dropped just after the outcome is written.
+    await vi.waitFor(async () => expect((await stopCode(a, code)).status).toBe(404));
+    expect(j.finished).toHaveLength(1);
+    expect(j.finished[0]?.outcome.status).toBe('done');
+  });
+
+  it('answers 404 for the code of a job that failed', async () => {
+    const j = fakeJobs();
+    const a = testApp({ describeSketch: () => Promise.reject(new Error('boom')), jobs: j.jobs });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { stopCode: code } = await start(a);
+    await j.settled();
+    await vi.waitFor(async () => expect((await stopCode(a, code)).status).toBe(404));
+    expect(j.finished[0]?.outcome.status).toBe('failed');
+  });
+
+  it.each([
+    ['not JSON', '{nope'],
+    ['an empty body', ''],
+    ['null', 'null'],
+    ['an array', '[]'],
+    ['a missing stopCode', '{}'],
+    ['a numeric stopCode', JSON.stringify({ stopCode: 5 })],
+    ['a null stopCode', JSON.stringify({ stopCode: null })],
+    ['a code one character too short', JSON.stringify({ stopCode: 'A'.repeat(21) })],
+    ['a code one character too long', JSON.stringify({ stopCode: 'A'.repeat(23) })],
+    ['an empty code', JSON.stringify({ stopCode: '' })],
+    ['a code with a bad character', JSON.stringify({ stopCode: `${'A'.repeat(21)}+` })],
+    ['a code with a slash', JSON.stringify({ stopCode: `${'A'.repeat(21)}/` })],
+    ['a code with a trailing newline', JSON.stringify({ stopCode: `${'A'.repeat(22)}\n` })],
+  ])('rejects %s with 400', async (_label, body) => {
+    const a = testApp({ describeSketch: fakeDescribe });
+    const res = await stop(a, body);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toHaveProperty('error');
+  });
+
+  it('rejects an oversized body with 413 instead of reading it', async () => {
+    const a = testApp({ describeSketch: fakeDescribe });
+    const big = JSON.stringify({ stopCode: 'A'.repeat(5_000) });
+    const res = await stop(a, big, { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(big)) });
+    expect(res.status).toBe(413);
+  });
+
+  it('is behind the same POST guard: refuses a page from another site and a non-JSON content type', async () => {
+    const j = fakeJobs();
+    const { describeSketch, signals } = hangingDescribe();
+    const a = testApp({ describeSketch, jobs: j.jobs });
+    const { stopCode: code } = await start(a);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    const body = JSON.stringify({ stopCode: code });
+
+    expect((await stop(a, body, { 'Content-Type': 'application/json', Origin: 'https://evil.example' })).status).toBe(403);
+    expect((await stop(a, body, { 'Content-Type': 'text/plain' })).status).toBe(415);
+    expect(signals[0]?.aborted).toBe(false);
+    expect(j.finished).toHaveLength(0);
+  });
+});
+
+describe('room cooldown', () => {
+  // Long, so it can't run out between two requests on a slow machine; the expiry test fakes time.
+  const COOL = 60_000;
+  const sendTo = (a: ReturnType<typeof createApp>, roomId = 'room-1') =>
+    a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...validBody, roomId }) });
+  const cooled = (options: Partial<AppOptions>) => testApp({ jobLimits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: COOL }, ...options });
+
+  it('refuses a new job in the room right after one ended (429), without starting it, and allows other rooms', async () => {
+    const j = fakeJobs();
+    const a = cooled({ describeSketch: fakeDescribe, jobs: j.jobs });
+    expect((await sendTo(a)).status).toBe(202);
+    await j.settled();
+    const res = await sendTo(a);
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: 'Wait a few seconds before generating again.' });
+    expect(j.started).toEqual(['room-1']);
+    expect((await sendTo(a, 'room-2')).status).toBe(202);
+  });
+
+  it('allows the room again once the cooldown has passed', async () => {
+    // Fake time from the start, so the cooldown's timer is a fake one this test can run.
+    vi.useFakeTimers();
+    try {
+      const j = fakeJobs();
+      const a = cooled({ describeSketch: fakeDescribe, jobs: j.jobs });
+      expect((await sendTo(a)).status).toBe(202);
+      await j.settled();
+      expect((await sendTo(a)).status).toBe(429);
+      // Halfway, then past the end (j.settled also moves fake time a little while it waits).
+      vi.advanceTimersByTime(COOL / 2);
+      expect((await sendTo(a)).status).toBe(429);
+      vi.advanceTimersByTime(COOL / 2);
+      expect((await sendTo(a)).status).toBe(202);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('also starts after a stopped job, so Generate → Stop can not loop at full speed', async () => {
+    const j = fakeJobs();
+    const a = cooled({ describeSketch: () => new Promise<never>(() => {}), jobs: j.jobs });
+    const started = (await (await sendTo(a)).json()) as { stopCode: string };
+    const stopped = await a.request('/api/generate/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stopCode: started.stopCode }),
+    });
+    expect(stopped.status).toBe(204);
+    await j.settled();
+    expect((await sendTo(a)).status).toBe(429);
+  });
+
+  it('is on by default (ROOM_COOLDOWN_MS)', async () => {
+    const j = fakeJobs();
+    const a = createApp({ describeSketch: fakeDescribe, jobs: j.jobs });
+    expect((await sendTo(a)).status).toBe(202);
+    await j.settled();
+    expect((await sendTo(a)).status).toBe(429);
   });
 });

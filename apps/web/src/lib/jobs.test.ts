@@ -27,6 +27,10 @@ describe('readJob', () => {
     expect(readJob({ ...base, status: 'done', brief: { subject: 5 }, picture: true })).toEqual({ id: 'job-1', status: 'done', brief: null, picture: true });
   });
 
+  it('reads a stopped job, without a message', () => {
+    expect(readJob({ ...base, status: 'stopped', finishedAt: '2026-11-25T10:00:09.000Z' })).toEqual({ id: 'job-1', status: 'stopped' });
+  });
+
   it('reads a failed job with its message', () => {
     expect(readJob({ ...base, status: 'failed', error: 'The AI took too long. Try again.' })).toEqual({
       id: 'job-1',
@@ -73,6 +77,7 @@ describe('isActive', () => {
     [{ id: 'a', status: 'running' }, true],
     [{ id: 'a', status: 'done', brief: null, picture: true }, false],
     [{ id: 'a', status: 'failed', error: 'x' }, false],
+    [{ id: 'a', status: 'stopped' }, false],
   ] as Array<[Job | null, boolean]>)('%j → %s', (job, active) => {
     expect(isActive(job)).toBe(active);
   });
@@ -102,6 +107,14 @@ describe('jobText', () => {
 
   it('says so when the server stopped after the brief (no image key)', () => {
     expect(jobText(done(false), seen)).toBe('This server makes no pictures yet (no image key).');
+  });
+
+  it('says Stopped. for a stopped job this tab saw run', () => {
+    expect(jobText({ id: 'job-1', status: 'stopped' }, seen)).toBe('Stopped.');
+  });
+
+  it('shows nothing for a stopped job this tab did not see run', () => {
+    expect(jobText({ id: 'job-9', status: 'stopped' }, seen)).toBe('');
   });
 
   it('shows nothing for how an older job ended, to a tab that did not see it run', () => {

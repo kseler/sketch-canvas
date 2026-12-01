@@ -33,6 +33,10 @@ export type PaidCallInfo = {
   // How long the call may take. The wrapper owns the timeout, so no call can hang forever and
   // keep its reservation and the room's lock held.
   timeoutMs: number;
+  // Stops the call early (the player clicked Stop). Already stopped: nothing is reserved or called.
+  // Stopped mid-call: the request is cut off, but the provider may still bill it, so the estimate
+  // counts, like a timeout.
+  signal?: AbortSignal;
 };
 
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
@@ -61,23 +65,34 @@ export class PaidCallTimeoutError extends Error {
   }
 }
 
-// Runs `call` with an abort signal that fires after `timeoutMs`. Stops waiting at the timeout
-// even if the call ignores its signal.
-async function withTimeout<T>(timeoutMs: number, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+// Runs `call` with an abort signal that fires after `timeoutMs`, or when `stop` fires. Stops
+// waiting at that moment even if the call ignores its signal, and throws the reason (the timeout,
+// or whatever `stop` was aborted with).
+async function withTimeout<T>(timeoutMs: number, call: (signal: AbortSignal) => Promise<T>, stop?: AbortSignal): Promise<T> {
   const controller = new AbortController();
   const timeout = new PaidCallTimeoutError(timeoutMs);
-  const timedOut = new Promise<never>((_resolve, reject) => {
-    controller.signal.addEventListener('abort', () => reject(timeout), { once: true });
+  const ended = new Promise<never>((_resolve, reject) => {
+    controller.signal.addEventListener(
+      'abort',
+      () => {
+        const reason: unknown = controller.signal.reason;
+        reject(reason instanceof Error ? reason : new Error('The call was stopped.'));
+      },
+      { once: true },
+    );
   });
+  const onStop = () => controller.abort(stop?.reason);
+  stop?.addEventListener('abort', onStop, { once: true });
   const timer = setTimeout(() => controller.abort(timeout), timeoutMs);
   // `async` so a call that throws before returning a promise is caught like any other failure.
   const pending = (async () => call(controller.signal))();
   // After a timeout nobody waits for `pending`; a late rejection must not crash the process.
   pending.catch(() => {});
   try {
-    return await Promise.race([pending, timedOut]);
+    return await Promise.race([pending, ended]);
   } finally {
     clearTimeout(timer);
+    stop?.removeEventListener('abort', onStop);
   }
 }
 
@@ -122,6 +137,8 @@ export function createCostTracker({ limits, logPath, now = () => new Date(), onE
     if (!Number.isFinite(info.timeoutMs) || info.timeoutMs <= 0 || info.timeoutMs > MAX_TIMEOUT_MS) {
       throw new RangeError(`Not a valid timeout: ${info.timeoutMs}`);
     }
+    // Stopped before it started: nothing reserved, nothing logged.
+    info.signal?.throwIfAborted();
     // Before any await: throws BudgetExceededError and nothing is spent.
     const reservation = ledger.reserve(info.roomId, info.estimateUsd);
     const started = performance.now();
@@ -140,9 +157,9 @@ export function createCostTracker({ limits, logPath, now = () => new Date(), onE
 
     let paid: Paid<T>;
     try {
-      paid = await withTimeout(info.timeoutMs, call);
+      paid = await withTimeout(info.timeoutMs, call, info.signal);
     } catch (error) {
-      // Includes a timeout. Keep the estimate as spent (better to overcount by a cent than to
+      // Includes a timeout and a stop. Keep the estimate as spent (better to overcount by a cent than to
       // undercount), unless the call says the provider certainly didn't bill it.
       const billed = error instanceof NotBilledError ? 0 : info.estimateUsd;
       ledger.settle(reservation, billed);
