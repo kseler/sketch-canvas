@@ -113,6 +113,47 @@ describe('createMakePicture', () => {
     await expect(s.make({ roomId: 'room-1', brief: BRIEF, area: AREA })).rejects.toBeInstanceOf(PictureStorageError);
   });
 
+  it('passes the stop signal to the image call, but not to moderation', async () => {
+    const s = setup();
+    const signal = new AbortController().signal;
+    await s.make({ roomId: 'room-1', brief: BRIEF, area: AREA, signal });
+    expect(s.generateImage).toHaveBeenCalledWith({ roomId: 'room-1', prompt: buildImagePrompt(BRIEF), tier: 'low', signal });
+    expect(s.checkContent.mock.calls[0]).toEqual([buildImagePrompt(BRIEF)]);
+  });
+
+  it('does not store or share a picture that arrives after Stop, and throws the stop reason', async () => {
+    const s = setup();
+    const controller = new AbortController();
+    const reason = new Error('stopped');
+    s.generateImage.mockImplementationOnce(async () => {
+      controller.abort(reason); // Stop lands while the image call is finishing
+      return { png: PNG, width: 1024, height: 768 };
+    });
+    await expect(s.make({ roomId: 'room-1', brief: BRIEF, area: AREA, signal: controller.signal })).rejects.toBe(reason);
+    expect(s.save).not.toHaveBeenCalled();
+    expect(s.add).not.toHaveBeenCalled();
+  });
+
+  it('does not share a picture when Stop lands while it is being saved, and throws the stop reason (not a storage error)', async () => {
+    const s = setup();
+    const controller = new AbortController();
+    const reason = new Error('stopped');
+    const save = s.save.getMockImplementation()!;
+    s.save.mockImplementationOnce(async (png) => {
+      controller.abort(reason);
+      return save(png);
+    });
+    await expect(s.make({ roomId: 'room-1', brief: BRIEF, area: AREA, signal: controller.signal })).rejects.toBe(reason);
+    expect(s.save).toHaveBeenCalledTimes(1);
+    expect(s.add).not.toHaveBeenCalled();
+  });
+
+  it('stores and shares the picture as before when the signal never fires', async () => {
+    const s = setup();
+    await s.make({ roomId: 'room-1', brief: BRIEF, area: AREA, signal: new AbortController().signal });
+    expect(s.order).toEqual(['check', 'generate', 'save', 'add']);
+  });
+
   it('uses the real clock when none is injected', async () => {
     const add = vi.fn(async () => {});
     const make = createMakePicture({

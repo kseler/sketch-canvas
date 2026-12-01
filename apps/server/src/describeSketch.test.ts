@@ -349,3 +349,40 @@ describe('prompt overhead stays under the reserved margin', () => {
     expect(ANTHROPIC_API_URL).toBe('https://api.anthropic.com');
   });
 });
+
+describe('createDescribeSketch with a stop signal', () => {
+  let dir: string;
+  const image = { base64: 'AAAA', width: 800, height: 600 };
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'describe-stop-test-'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const costs = () => createCostTracker({ limits: { dailyUsd: 1, roomDailyUsd: 0.5 }, logPath: path.join(dir, 'cost-log.jsonl') });
+
+  it('never calls the client when already stopped', async () => {
+    const createMessage = vi.fn<BriefClient['createMessage']>();
+    const tracker = costs();
+    const reason = new Error('stopped');
+    await expect(createDescribeSketch({ client: { createMessage }, costs: tracker })({ roomId: 'room-1', image, signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+    expect(createMessage).not.toHaveBeenCalled();
+    expect(tracker.spentUsd()).toBe(0);
+  });
+
+  it('aborts the signal the client received when stopped mid-call', async () => {
+    let seen: AbortSignal | undefined;
+    const createMessage = vi.fn<BriefClient['createMessage']>((_body, signal) => {
+      seen = signal;
+      return new Promise<Anthropic.Message>(() => {});
+    });
+    const controller = new AbortController();
+    const pending = createDescribeSketch({ client: { createMessage }, costs: costs() })({ roomId: 'room-1', image, signal: controller.signal });
+    expect(seen?.aborted).toBe(false);
+    controller.abort(new Error('stop'));
+    await expect(pending).rejects.toThrow('stop');
+    expect(seen?.aborted).toBe(true);
+  });
+});

@@ -330,3 +330,87 @@ describe('NotBilledError code', () => {
     },
   );
 });
+
+describe('paidCall with a stop signal', () => {
+  const never = () => new Promise<{ value: number; usd: number }>(() => {}); // ignores its signal
+
+  it('throws the signal reason and reserves, logs and calls nothing when already stopped', async () => {
+    const t = tracker();
+    const reason = new Error('stopped before start');
+    const call = vi.fn();
+    await expect(t.paidCall({ ...info, signal: AbortSignal.abort(reason) }, call)).rejects.toBe(reason);
+    expect(call).not.toHaveBeenCalled();
+    expect(t.spentUsd()).toBe(0);
+    expect(t.spentUsd('room-1')).toBe(0);
+    await expect(readFile(logPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('rejects at once with the reason when stopped mid-call, even if the call ignores its signal', async () => {
+    const t = tracker();
+    const controller = new AbortController();
+    let seen: AbortSignal | undefined;
+    const pending = t.paidCall({ ...info, timeoutMs: 60_000, signal: controller.signal }, (signal) => {
+      seen = signal;
+      return never();
+    });
+    const reason = new Error('player clicked stop');
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(seen?.aborted).toBe(true);
+  });
+
+  it('counts the estimate and logs ok:false when stopped mid-call, like a timeout', async () => {
+    const t = tracker();
+    const controller = new AbortController();
+    const pending = t.paidCall({ ...info, signal: controller.signal }, never);
+    controller.abort(new Error('stop'));
+    await pending.catch(() => {});
+    expect(t.spentUsd()).toBe(info.estimateUsd);
+    expect(t.spentUsd('room-1')).toBe(info.estimateUsd);
+    const lines = await readLog();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ ok: false, usd: info.estimateUsd, roomId: 'room-1' });
+  });
+
+  it('still rejects with an Error when the stop reason is not one', async () => {
+    const t = tracker();
+    const controller = new AbortController();
+    const pending = t.paidCall({ ...info, signal: controller.signal }, never);
+    controller.abort('just a string');
+    const error = await pending.catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(PaidCallTimeoutError);
+  });
+
+  it('does nothing when the signal fires after the call ended normally', async () => {
+    const t = tracker();
+    const controller = new AbortController();
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const value = await t.paidCall({ ...info, signal: controller.signal }, async () => ({ value: 'ok', usd: 0.01 }));
+      controller.abort(new Error('too late'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(value).toBe('ok');
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(t.spentUsd()).toBe(0.01);
+      expect(await readLog()).toHaveLength(1);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('still times out with PaidCallTimeoutError when a stop signal is given but never fires', async () => {
+    const t = tracker();
+    const controller = new AbortController();
+    await expect(t.paidCall({ ...info, timeoutMs: 20, signal: controller.signal }, never)).rejects.toBeInstanceOf(PaidCallTimeoutError);
+    expect(t.spentUsd()).toBe(info.estimateUsd);
+  });
+
+  it('keeps the estimate as not billed when the call fails with NotBilledError before any stop', async () => {
+    const t = tracker();
+    const controller = new AbortController();
+    await expect(t.paidCall({ ...info, signal: controller.signal }, async () => { throw new NotBilledError(429); })).rejects.toBeInstanceOf(NotBilledError);
+    expect(t.spentUsd()).toBe(0);
+  });
+});
