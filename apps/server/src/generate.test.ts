@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type AppOptions } from './app';
 import { createRoomLocks, type RoomLocks } from './roomLocks';
-import { MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
+import { DEFAULT_JOB_LIMITS, MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
 import type { BriefOutcome, DescribeSketch } from './describeSketch';
 import { BudgetExceededError } from './budget';
 import { NotBilledError, PaidCallTimeoutError } from './cost';
@@ -41,7 +41,10 @@ function fakeJobs() {
   return { jobs, started, finished, settled };
 }
 
-const testApp = (options: Partial<AppOptions> = {}) => createApp({ jobs: fakeJobs().jobs, ...options });
+// No room cooldown by default: most tests start jobs in the same room one after another. The
+// cooldown has its own tests.
+const testApp = (options: Partial<AppOptions> = {}) =>
+  createApp({ jobs: fakeJobs().jobs, jobLimits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: 0 }, ...options });
 
 const app = testApp({ describeSketch: fakeDescribe });
 
@@ -637,7 +640,7 @@ describe('POST /api/generate job outcomes', () => {
     let finish: (record: ImageRecord) => void = () => {};
     const makePicture: MakePicture = () => new Promise<ImageRecord>((resolve) => { finish = resolve; });
     const j = fakeJobs();
-    const a = testApp({ describeSketch: fakeDescribe, makePicture, locks, jobs: j.jobs, jobLimits: { jobTimeoutMs: 30, maxRunningJobs: 8 } });
+    const a = testApp({ describeSketch: fakeDescribe, makePicture, locks, jobs: j.jobs, jobLimits: { jobTimeoutMs: 30, maxRunningJobs: 8, roomCooldownMs: 0 } });
     expect((await send(a)).status).toBe(202);
     await j.settled();
     expect(j.finished[0]?.outcome).toEqual({ status: 'failed', error: 'The AI took too long. Try again.' });
@@ -655,7 +658,7 @@ describe('POST /api/generate job outcomes', () => {
     const locks = createRoomLocks();
     const acquire = vi.spyOn(locks, 'tryAcquire');
     const j = fakeJobs();
-    const a = testApp({ describeSketch, locks, jobs: j.jobs, jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 2 } });
+    const a = testApp({ describeSketch, locks, jobs: j.jobs, jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 2, roomCooldownMs: 0 } });
 
     expect((await send(a, { ...validBody, roomId: 'room-1' })).status).toBe(202);
     expect((await send(a, { ...validBody, roomId: 'room-2' })).status).toBe(202);
@@ -676,7 +679,7 @@ describe('POST /api/generate job outcomes', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const locks = createRoomLocks();
     const jobs: RoomJobs = { open: () => {}, start: (roomId) => roomId, finish: () => { throw new Error('doc gone'); } };
-    const a = testApp({ describeSketch: fakeDescribe, locks, jobs, jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 1 } });
+    const a = testApp({ describeSketch: fakeDescribe, locks, jobs, jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 1, roomCooldownMs: 0 } });
     expect((await send(a)).status).toBe(202);
     await vi.waitFor(() => expect(locks.isBusy('room-1')).toBe(false));
     expect((await send(a, { ...validBody, roomId: 'room-2' })).status).toBe(202);
@@ -957,5 +960,66 @@ describe('POST /api/generate/stop', () => {
     expect((await stop(a, body, { 'Content-Type': 'text/plain' })).status).toBe(415);
     expect(signals[0]?.aborted).toBe(false);
     expect(j.finished).toHaveLength(0);
+  });
+});
+
+describe('room cooldown', () => {
+  // Long, so it can't run out between two requests on a slow machine; the expiry test fakes time.
+  const COOL = 60_000;
+  const sendTo = (a: ReturnType<typeof createApp>, roomId = 'room-1') =>
+    a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...validBody, roomId }) });
+  const cooled = (options: Partial<AppOptions>) => testApp({ jobLimits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: COOL }, ...options });
+
+  it('refuses a new job in the room right after one ended (429), without starting it, and allows other rooms', async () => {
+    const j = fakeJobs();
+    const a = cooled({ describeSketch: fakeDescribe, jobs: j.jobs });
+    expect((await sendTo(a)).status).toBe(202);
+    await j.settled();
+    const res = await sendTo(a);
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: 'Wait a few seconds before generating again.' });
+    expect(j.started).toEqual(['room-1']);
+    expect((await sendTo(a, 'room-2')).status).toBe(202);
+  });
+
+  it('allows the room again once the cooldown has passed', async () => {
+    // Fake time from the start, so the cooldown's timer is a fake one this test can run.
+    vi.useFakeTimers();
+    try {
+      const j = fakeJobs();
+      const a = cooled({ describeSketch: fakeDescribe, jobs: j.jobs });
+      expect((await sendTo(a)).status).toBe(202);
+      await j.settled();
+      expect((await sendTo(a)).status).toBe(429);
+      // Halfway, then past the end (j.settled also moves fake time a little while it waits).
+      vi.advanceTimersByTime(COOL / 2);
+      expect((await sendTo(a)).status).toBe(429);
+      vi.advanceTimersByTime(COOL / 2);
+      expect((await sendTo(a)).status).toBe(202);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('also starts after a stopped job, so Generate → Stop can not loop at full speed', async () => {
+    const j = fakeJobs();
+    const a = cooled({ describeSketch: () => new Promise<never>(() => {}), jobs: j.jobs });
+    const started = (await (await sendTo(a)).json()) as { stopCode: string };
+    const stopped = await a.request('/api/generate/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stopCode: started.stopCode }),
+    });
+    expect(stopped.status).toBe(204);
+    await j.settled();
+    expect((await sendTo(a)).status).toBe(429);
+  });
+
+  it('is on by default (ROOM_COOLDOWN_MS)', async () => {
+    const j = fakeJobs();
+    const a = createApp({ describeSketch: fakeDescribe, jobs: j.jobs });
+    expect((await sendTo(a)).status).toBe(202);
+    await j.settled();
+    expect((await sendTo(a)).status).toBe(429);
   });
 });

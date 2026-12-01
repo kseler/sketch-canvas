@@ -48,11 +48,15 @@ export const JOB_TIMEOUT_MS = 200_000;
 // A job leaves the count when it ends, deadline and Stop included, even if its last step (a free
 // moderation check, saving a picture) is still finishing: those short tails aren't counted.
 export const MAX_RUNNING_JOBS = 8;
+// After a job ends (done, failed or stopped), its room waits this long before the next one starts.
+// Slows a Generate → Stop loop, which would otherwise burn through the room's budget in about a
+// minute without anyone seeing a picture. The budget caps still bound the money; this bounds the pace.
+export const ROOM_COOLDOWN_MS = 10_000;
 
 export type TraceJob = Tracing['job'];
 
-export type JobLimits = { jobTimeoutMs: number; maxRunningJobs: number };
-const DEFAULT_JOB_LIMITS: JobLimits = { jobTimeoutMs: JOB_TIMEOUT_MS, maxRunningJobs: MAX_RUNNING_JOBS };
+export type JobLimits = { jobTimeoutMs: number; maxRunningJobs: number; roomCooldownMs: number };
+export const DEFAULT_JOB_LIMITS: JobLimits = { jobTimeoutMs: JOB_TIMEOUT_MS, maxRunningJobs: MAX_RUNNING_JOBS, roomCooldownMs: ROOM_COOLDOWN_MS };
 
 // The whole job ran past JOB_TIMEOUT_MS.
 export class JobTimeoutError extends Error {
@@ -139,7 +143,7 @@ function safeFailureFor(error: unknown): string {
 // on after the answer: the brief, then (when the server has an image key) the picture. How it
 // went is written into the room's Yjs document (roomJobs.ts), so everyone in the room sees it,
 // not only the person who clicked. Problems with the request itself (bad sketch, room not open,
-// room busy) are still answered to the person who sent it.
+// room busy or cooling down) are still answered to the person who sent it.
 //
 // POST /api/generate/stop: { stopCode } → 204, or 404 when no running job has that code (it ended
 // already, or the code is wrong; the same answer, so it can't be used to probe for jobs).
@@ -168,6 +172,15 @@ export function createGenerateRoute({
   let running = 0;
   // Running jobs by stop code. A job is in here from its start until it ends, however it ends.
   const stops = new Map<string, AbortController>();
+  // Rooms whose last job ended less than roomCooldownMs ago. Each entry removes itself.
+  const cooling = new Set<string>();
+
+  function coolDown(roomId: string): void {
+    if (limits.roomCooldownMs <= 0) return;
+    cooling.add(roomId);
+    // unref: a pending cooldown must not keep the process alive at shutdown.
+    setTimeout(() => cooling.delete(roomId), limits.roomCooldownMs).unref();
+  }
 
   // The work of one job. Never rejects: every way it can end is written into the job, and the
   // room's lock (and its place among the running jobs) is given back however it ends.
@@ -217,6 +230,7 @@ export function createGenerateRoute({
     } finally {
       stops.delete(stop.code);
       running -= 1;
+      coolDown(job.roomId);
       release();
     }
   }
@@ -253,6 +267,9 @@ export function createGenerateRoute({
       // Generate is for a room someone is drawing in. A made-up room id would otherwise buy
       // pictures nobody sees (and dodge the per-room cap by inventing rooms).
       if (!isRoomOpen(roomId)) return c.json({ error: 'Open the room before generating.' }, 409);
+
+      // Checked before the lock, so a refused request takes nothing.
+      if (cooling.has(roomId)) return c.json({ error: 'Wait a few seconds before generating again.' }, 429);
 
       // One generation at a time per room. Taken only for a valid request, and given back when
       // the job ends (run's finally), not when this answer goes out.

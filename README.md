@@ -69,7 +69,9 @@ real money (about $0.018 per picture at the dev tier).
 - **Stop:** while a picture is being made, the person who clicked Generate can stop it. The server
   cuts off the AI call in progress, frees the room at once and drops a picture that arrives anyway.
   It saves money only before the picture call starts (the first few seconds); a picture call
-  already under way may still be billed, and stays counted against the caps.
+  already under way may still be billed, and stays counted against the caps. After any job ends
+  (done, failed or stopped), the room waits 10 s before the next one, so Generate → Stop can't
+  loop at full speed.
 - **Cost control:** every paid call goes through one wrapper (`paidCall` in
   `apps/server/src/cost.ts`) that reserves the estimated cost against the daily caps before the
   call and logs the real cost to `apps/server/cost-log.jsonl` after it. Today's total is rebuilt
