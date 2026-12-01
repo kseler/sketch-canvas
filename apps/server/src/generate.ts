@@ -11,6 +11,7 @@ import { decodeBase64, readPngInfo } from './png';
 import { ROOM_ID } from './roomId';
 import type { JobOutcome, RoomJobs } from './roomJobs';
 import type { RoomLocks } from './roomLocks';
+import type { Tracing } from './tracing';
 
 // Limits for an uploaded sketch. An 800x600 line drawing is typically 10-100 KB.
 export const MAX_SKETCH_BYTES = 1_000_000;
@@ -40,6 +41,8 @@ export const JOB_TIMEOUT_MS = 200_000;
 // in memory. The daily caps still bound the money; this bounds memory and open AI calls.
 export const MAX_RUNNING_JOBS = 8;
 
+export type TraceJob = Tracing['job'];
+
 export type JobLimits = { jobTimeoutMs: number; maxRunningJobs: number };
 const DEFAULT_JOB_LIMITS: JobLimits = { jobTimeoutMs: JOB_TIMEOUT_MS, maxRunningJobs: MAX_RUNNING_JOBS };
 
@@ -55,6 +58,7 @@ const FALLBACK_FAILURE = 'Could not reach the AI service. Try again later.';
 
 // Why there is no brief, in words for the player. Fixed strings only: nothing from the model,
 // the provider or the request is echoed.
+// They are also sent to LangSmith as a failed job's error (tracing.ts), so keep them fixed.
 const OUTCOME_FAILURES: Record<Exclude<BriefOutcome, { ok: true }>['reason'], string> = {
   refused: 'The AI declined to describe this sketch. Try drawing something else.',
   truncated: "The AI's answer was unusable. Try again.",
@@ -126,6 +130,7 @@ export function createGenerateRoute({
   makePicture,
   isRoomOpen,
   limits = DEFAULT_JOB_LIMITS,
+  traceJob = (_job, work) => work(),
 }: {
   locks: RoomLocks;
   jobs: RoomJobs;
@@ -137,6 +142,8 @@ export function createGenerateRoute({
   isRoomOpen: (roomId: string) => boolean;
   // Tests use small values; the server uses the defaults above.
   limits?: JobLimits;
+  // Runs a job's work as one trace (tracing.ts). Without it, the work just runs.
+  traceJob?: TraceJob;
 }) {
   let running = 0;
 
@@ -153,7 +160,7 @@ export function createGenerateRoute({
         // After the deadline the work may still finish (its paid calls end at their own timeouts),
         // and a picture that arrives that late is still shared; the job already says it failed,
         // and the room is free again. Promise.race also handles a late rejection.
-        outcome = await Promise.race([makeOutcome(describe, job), deadline]);
+        outcome = await Promise.race([traceJob({ roomId: job.roomId, jobId: job.id }, () => makeOutcome(describe, job)), deadline]);
       } catch (error) {
         outcome = { status: 'failed', error: safeFailureFor(error) };
       } finally {

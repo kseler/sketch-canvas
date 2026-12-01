@@ -6,13 +6,15 @@ import { getYDoc } from 'y-websocket/bin/utils';
 import { createApp } from './app';
 import { readAllowedOrigins, readBudgetLimits } from './config';
 import { createCostTracker } from './cost';
-import { createDescribeSketchForKey } from './describeSketch';
-import { createPictureCallsForKey } from './generateImage';
+import { BRIEF_MODEL, createDescribeSketchForKey } from './describeSketch';
+import { createPictureCallsForKey, DEV_IMAGE_TIER, IMAGE_MODEL } from './generateImage';
 import { createImageStore } from './imageStore';
+import { MODERATION_MODEL } from './moderation';
 import { createMakePicture, type MakePicture } from './picture';
 import { createRoomImages } from './roomImages';
 import { createRoomJobs } from './roomJobs';
 import { attachYjsSync, isRoomOpen } from './sync';
+import { createTracing, NO_TRACING, readTracingConfig } from './tracing';
 
 // Keys and budget settings live in .env at the repo root (see .env.example). Node reads it
 // itself, so no extra dependency. A missing file is fine; values may come from the real
@@ -25,12 +27,34 @@ try {
 
 const PORT = Number(process.env.PORT ?? 1234);
 
+// LangSmith tracing (tracing.ts): off unless LANGSMITH_TRACING=true and LANGSMITH_API_KEY are set.
+// The key is read here only and never logged.
+const tracingConfig = readTracingConfig(process.env);
+const tracing = tracingConfig
+  ? createTracing(tracingConfig, { jobMetadata: { mode: 'generate', imageTier: DEV_IMAGE_TIER } })
+  : NO_TRACING;
+if (tracingConfig) {
+  const where = 'agent' in tracingConfig.destination ? `agent ${tracingConfig.destination.agent.id}` : `project ${tracingConfig.destination.project}`;
+  console.log(`tracing: LangSmith (${tracingConfig.endpoint}), ${where}, images ${tracingConfig.traceImages ? 'sent' : 'not sent'}`);
+  if ('agent' in tracingConfig.destination && process.env.LANGSMITH_PROJECT) {
+    console.warn('tracing: LANGSMITH_PROJECT is ignored because LANGSMITH_AGENT_ID is set.');
+  }
+  // Send the last traces before stopping (at most 5 s), then stop as before: `once` removed this
+  // handler, so raising the signal again ends the process the default way (same exit code).
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => {
+      void tracing.flush().finally(() => process.kill(process.pid, signal));
+    });
+  }
+}
+
 // Rebuild today's spending from the log before taking any request, so a restart doesn't reset
 // the caps.
 const limits = readBudgetLimits(process.env);
 const costs = createCostTracker({
   limits,
   logPath: fileURLToPath(new URL('../cost-log.jsonl', import.meta.url)),
+  onEntry: tracing.recordCost,
 });
 const { skipped } = await costs.loadToday();
 console.log(
@@ -43,7 +67,7 @@ console.log(
 // canvas still works and Generate answers 503.
 const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
 const describeSketch = apiKey
-  ? createDescribeSketchForKey(apiKey, costs)
+  ? tracing.step('describe_sketch', { runType: 'llm', provider: 'anthropic', model: BRIEF_MODEL }, createDescribeSketchForKey(apiKey, costs))
   : undefined;
 if (!describeSketch) console.warn('ANTHROPIC_API_KEY is not set: Generate is off.');
 // The SDKs' debug logs print whole requests: every player's sketch (ANTHROPIC_LOG), every image
@@ -76,8 +100,10 @@ const images = createImageStore(fileURLToPath(new URL('../data/images', import.m
 const imageKey = process.env.IMAGE_API_KEY?.trim();
 let makePicture: MakePicture | undefined;
 if (imageKey) {
+  const calls = createPictureCallsForKey(imageKey, costs);
   makePicture = createMakePicture({
-    ...createPictureCallsForKey(imageKey, costs),
+    checkContent: tracing.step('moderation', { runType: 'tool', provider: 'openai', model: MODERATION_MODEL }, calls.checkContent),
+    generateImage: tracing.step('generate_image', { runType: 'llm', provider: 'openai', model: IMAGE_MODEL }, calls.generateImage),
     store: images,
     rooms: roomImages,
   });
@@ -85,7 +111,15 @@ if (imageKey) {
   console.warn('IMAGE_API_KEY is not set: Generate stops after the brief.');
 }
 
-const app = createApp({ allowedOrigins: readAllowedOrigins(process.env), jobs, describeSketch, makePicture, images, isRoomOpen });
+const app = createApp({
+  allowedOrigins: readAllowedOrigins(process.env),
+  jobs,
+  describeSketch,
+  makePicture,
+  images,
+  isRoomOpen,
+  traceJob: tracing.job,
+});
 const server = serve({ fetch: app.fetch, port: PORT }) as Server;
 
 attachYjsSync(server, (roomId) => {
