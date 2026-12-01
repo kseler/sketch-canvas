@@ -116,6 +116,7 @@ const app = createApp({
   jobs,
   describeSketch,
   makePicture,
+  latestPictureId: (roomId) => roomImages.latestId(roomId),
   images,
   isRoomOpen,
   traceJob: tracing.job,

@@ -48,7 +48,8 @@ export type StepInfo = { runType: 'llm' | 'tool'; provider: string; model: strin
 
 export type Tracing = {
   // Runs one Generate job as the parent run of a trace.
-  job: <T>(info: { roomId: string; jobId: string }, work: () => Promise<T>) => Promise<T>;
+  // cacheHit: the job reused a cached picture (generate.ts), so it has no AI calls under it.
+  job: <T>(info: { roomId: string; jobId: string; cacheHit: boolean }, work: () => Promise<T>) => Promise<T>;
   // Wraps one step of a job (a function of one argument) so each call becomes a child run.
   step: <A, R>(name: string, info: StepInfo, fn: (arg: A) => Promise<R>) => (arg: A) => Promise<R>;
   // A paid call's cost (from paidCall), put on the run it was made in. Never throws.

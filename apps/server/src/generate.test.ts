@@ -8,6 +8,7 @@ import { NotBilledError, PaidCallTimeoutError } from './cost';
 import { ImageBlockedError, InvalidImageError } from './generateImage';
 import { ContentFlaggedError, ModerationUnavailableError } from './moderation';
 import { PictureStorageError, type MakePicture } from './picture';
+import type { ResultCache } from './resultCache';
 import type { ImageRecord } from './roomImages';
 import type { JobOutcome, RoomJobs } from './roomJobs';
 import { createImageStore, type ImageStore } from './imageStore';
@@ -92,7 +93,7 @@ describe('POST /api/generate', () => {
 
   it('runs the job inside traceJob (the trace), with its room and id', async () => {
     const j = fakeJobs();
-    const traced: Array<{ roomId: string; jobId: string }> = [];
+    const traced: Array<{ roomId: string; jobId: string; cacheHit: boolean }> = [];
     const traceJob: TraceJob = (job, work) => {
       traced.push(job);
       return work();
@@ -104,7 +105,7 @@ describe('POST /api/generate', () => {
     });
     expect(res.status).toBe(202);
     await j.settled();
-    expect(traced).toEqual([{ roomId: 'room-1', jobId: 'job-1' }]);
+    expect(traced).toEqual([{ roomId: 'room-1', jobId: 'job-1', cacheHit: false }]);
     expect(j.finished[0]?.outcome).toEqual({ status: 'done', brief: FAKE_BRIEF, picture: false });
   });
 
@@ -1021,5 +1022,124 @@ describe('room cooldown', () => {
     expect((await sendTo(a)).status).toBe(202);
     await j.settled();
     expect((await sendTo(a)).status).toBe(429);
+  });
+});
+
+describe('result cache', () => {
+  const ID = '3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b';
+  const ID2 = '9b1c2d3e-4f5a-4b6c-8d7e-1f2a3b4c5d6e';
+  const record = (id: string): ImageRecord => ({ kind: 'image', id, url: `/api/images/${id}.png`, x: 0, y: 0, w: 800, h: 600, createdAt: '2026-12-01T12:00:00.000Z' });
+
+  // An app with a fake picture step. `shown` is the picture each room shows now: making a picture
+  // puts it there, like the real roomImages.add. generate() sends one request and returns how its
+  // job ended.
+  function setup(options: Partial<AppOptions> = {}) {
+    const j = fakeJobs();
+    const shown = new Map<string, string>();
+    const describeSketch = vi.fn<DescribeSketch>(async () => ({ ok: true, brief: FAKE_BRIEF }));
+    const makePicture = vi.fn<MakePicture>(async ({ roomId }) => {
+      shown.set(roomId, ID);
+      return record(ID);
+    });
+    const cache: ResultCache = new Map();
+    const cacheHits: boolean[] = [];
+    const traceJob: TraceJob = (job, work) => {
+      cacheHits.push(job.cacheHit);
+      return work();
+    };
+    const latestPictureId = (roomId: string) => shown.get(roomId) ?? null;
+    const a = testApp({ describeSketch, makePicture, latestPictureId, cache, traceJob, jobs: j.jobs, ...options });
+    let sent = 0;
+    async function generate(body: object = validBody): Promise<JobOutcome> {
+      const res = await a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      expect(res.status).toBe(202);
+      sent += 1;
+      await j.settled(sent);
+      return j.finished[sent - 1]!.outcome;
+    }
+    return { generate, describeSketch, makePicture, cache, cacheHits, shown };
+  }
+
+  it('makes the picture the first time; the same sketch again ends done with no AI call', async () => {
+    const s = setup();
+    expect(await s.generate()).toEqual({ status: 'done', brief: FAKE_BRIEF, picture: true });
+    expect(await s.generate()).toEqual({ status: 'done', brief: FAKE_BRIEF, picture: true });
+    expect(s.describeSketch).toHaveBeenCalledTimes(1);
+    expect(s.makePicture).toHaveBeenCalledTimes(1);
+    expect(s.cacheHits).toEqual([false, true]);
+  });
+
+  it('makes a new picture when the room shows another picture since (no free re-share)', async () => {
+    const s = setup();
+    await s.generate();
+    s.shown.set('room-1', ID2);
+    await s.generate();
+    expect(s.makePicture).toHaveBeenCalledTimes(2);
+    expect(s.cacheHits).toEqual([false, false]);
+  });
+
+  it('skips the cache on Regenerate (fresh), and the new picture replaces the cached one', async () => {
+    const s = setup();
+    await s.generate();
+    s.makePicture.mockImplementationOnce(async ({ roomId }) => {
+      s.shown.set(roomId, ID2);
+      return record(ID2);
+    });
+    await s.generate({ ...validBody, fresh: true });
+    expect(s.makePicture).toHaveBeenCalledTimes(2);
+    expect([...s.cache.values()].map((v) => v.picture.id)).toEqual([ID2]);
+    await s.generate();
+    expect(s.makePicture).toHaveBeenCalledTimes(2);
+    expect(s.cacheHits).toEqual([false, false, true]);
+  });
+
+  it('misses for another room or a sketch that differs by one byte', async () => {
+    const s = setup();
+    await s.generate();
+    await s.generate({ roomId: 'room-2', image: validBody.image });
+    await s.generate({ roomId: 'room-1', image: pngBase64(800, 600, 1) });
+    expect(s.makePicture).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ['the brief was refused', { describeSketch: async (): Promise<BriefOutcome> => ({ ok: false, reason: 'refused' }) }],
+    ['the picture step failed', { makePicture: (): Promise<ImageRecord> => Promise.reject(new ContentFlaggedError()) }],
+  ])('caches nothing when %s', async (_label, options) => {
+    const s = setup(options);
+    expect((await s.generate()).status).toBe('failed');
+    expect(s.cache.size).toBe(0);
+  });
+
+  it('caches nothing without a way to see the room\'s picture', async () => {
+    const s = setup({ latestPictureId: undefined });
+    await s.generate();
+    await s.generate();
+    expect(s.makePicture).toHaveBeenCalledTimes(2);
+    expect(s.cache.size).toBe(0);
+  });
+
+  it('fails the job and frees the room when looking up the room\'s picture throws', async () => {
+    let broken = false;
+    const s = setup({
+      latestPictureId: () => {
+        if (broken) throw new Error('doc gone');
+        return ID;
+      },
+    });
+    await s.generate(); // fills the cache, so the next job looks up the room's picture
+    broken = true;
+    expect((await s.generate()).status).toBe('failed');
+    // The lock was given back: another job can start.
+    broken = false;
+    expect((await s.generate()).status).toBe('done');
+  });
+
+  it('refuses a fresh that is not a boolean', async () => {
+    const res = await testApp({ describeSketch: fakeDescribe }).request('/api/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...validBody, fresh: 'yes' }),
+    });
+    expect(res.status).toBe(400);
   });
 });

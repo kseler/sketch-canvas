@@ -228,3 +228,15 @@ describe('createRoomImages load', () => {
     await expect(rooms.load()).rejects.toThrow();
   });
 });
+
+describe('createRoomImages latestId', () => {
+  it('is null for a room with no pictures, then the id of the last picture added', async () => {
+    const s = server();
+    const rooms = createRoomImages({ getDoc: s.getDoc, logPath });
+    expect(rooms.latestId('room-1')).toBeNull();
+    await rooms.add('room-1', record(1));
+    await rooms.add('room-1', record(2));
+    expect(rooms.latestId('room-1')).toBe(uuid(2));
+    expect(rooms.latestId('room-2')).toBeNull();
+  });
+});

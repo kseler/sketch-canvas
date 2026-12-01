@@ -116,6 +116,9 @@ export type RoomImages = {
   // Logs a new picture to disk, then shares it with the room. Throws if it couldn't be logged:
   // a picture that would vanish on the next restart is not shared.
   add(roomId: string, record: ImageRecord): Promise<void>;
+  // The id of the picture the room shows now (the last one in its `images`), or null. The result
+  // cache uses it: a cached picture is reused only while it is still the one on screen.
+  latestId(roomId: string): string | null;
 };
 
 // `getDoc` is y-websocket's getYDoc: the server's own copy of the room's document, which it syncs
@@ -181,6 +184,11 @@ export function createRoomImages({ getDoc, logPath }: { getDoc: (roomId: string)
       const doc = getDoc(roomId);
       serverIds.get(doc)?.add(record.id);
       doc.transact(() => doc.getArray<ImageRecord>(IMAGES_ARRAY).push([{ ...record }]), SERVER_ORIGIN);
+    },
+
+    latestId(roomId) {
+      const images = getDoc(roomId).getArray<unknown>(IMAGES_ARRAY);
+      return images.length === 0 ? null : idOf(images.get(images.length - 1));
     },
   };
 }

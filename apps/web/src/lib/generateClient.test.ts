@@ -96,7 +96,15 @@ describe('requestGenerate', () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('/api/generate');
     expect(init.method).toBe('POST');
-    expect(JSON.parse(init.body as string)).toEqual({ roomId: 'room-1', image: 'AQID' });
+    expect(JSON.parse(init.body as string)).toEqual({ roomId: 'room-1', image: 'AQID', fresh: false });
+  });
+
+  it('sends fresh: true for Regenerate, so the server skips its cache', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ jobId: JOB_ID, stopCode: STOP_CODE }), { status: 202 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await requestGenerate('room-1', png, { fresh: true });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toMatchObject({ fresh: true });
   });
 
   it('returns ok:false, without throwing, when the network fails', async () => {
@@ -160,7 +168,7 @@ describe('requestGenerate', () => {
   it('reports a cancel that happens while the body is still arriving', async () => {
     vi.stubGlobal('fetch', stallingBodyFetch());
     const caller = new AbortController();
-    const pending = requestGenerate('room-1', png, caller.signal);
+    const pending = requestGenerate('room-1', png, { signal: caller.signal });
     await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
     caller.abort();
     expect(await pending).toEqual({ ok: false, error: 'Cancelled.' });
@@ -169,7 +177,7 @@ describe('requestGenerate', () => {
   it('stops when the caller cancels, and says so', async () => {
     vi.stubGlobal('fetch', hangingFetch());
     const caller = new AbortController();
-    const pending = requestGenerate('room-1', png, caller.signal);
+    const pending = requestGenerate('room-1', png, { signal: caller.signal });
     await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
     caller.abort();
     expect(await pending).toEqual({ ok: false, error: 'Cancelled.' });
