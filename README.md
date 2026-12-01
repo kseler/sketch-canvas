@@ -72,6 +72,11 @@ real money (about $0.018 per picture at the dev tier).
   already under way may still be billed, and stays counted against the caps. After any job ends
   (done, failed or stopped), the room waits 10 s before the next one, so Generate → Stop can't
   loop at full speed.
+- **Cache:** clicking Generate again on a sketch that hasn't changed, while the room still shows
+  its picture, ends at once with no AI call and no cost. The key is a hash of the room, the exact
+  sketch PNG, a hash of our prompts and the image model, size and tier, so editing a prompt or
+  changing the model never brings back an old picture. Regenerate skips the cache. It lives in
+  server memory and starts empty after a restart.
 - **Cost control:** every paid call goes through one wrapper (`paidCall` in
   `apps/server/src/cost.ts`) that reserves the estimated cost against the daily caps before the
   call and logs the real cost to `apps/server/cost-log.jsonl` after it. Today's total is rebuilt
@@ -125,6 +130,6 @@ commits.
 
 ## Next (planned)
 
-- A cache, draft-then-final generation and a cost meter.
+- Draft-then-final generation and a cost meter.
 - Evals for the brief and the picture.
 - Later: undo and redo, text, shapes and a select tool.
