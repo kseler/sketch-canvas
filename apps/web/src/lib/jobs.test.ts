@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { isActive, JOB_KEY, JOB_MAP, jobText, readJob, rememberJob, SEEN_JOBS_MAX, type Job } from './jobs';
+import { budgetUsedPercent, isActive, JOB_KEY, JOB_MAP, jobMeter, jobText, readJob, readMeter, rememberJob, SEEN_JOBS_MAX, type Job } from './jobs';
 
 const brief = { subject: 'a cat', style: 'flat', mood: 'calm', palette: ['#000000'], composition: 'centered', lettering: '' };
 const base = { kind: 'job', id: 'job-1', startedAt: '2026-11-25T10:00:00.000Z' };
@@ -139,5 +139,39 @@ describe('rememberJob', () => {
     rememberJob(seen, 'one-more');
     expect(seen.has('mine')).toBe(true);
     expect(seen.size).toBe(SEEN_JOBS_MAX);
+  });
+});
+
+describe('cost meter', () => {
+  const meter = { usd: 0.0177, estimated: false, inputTokens: 1685, outputTokens: 713, cacheHit: false, roomSpentUsd: 0.0531, roomBudgetUsd: 0.5 };
+
+  it('reads the meter on every ended job, and gives none to a running one', () => {
+    expect(readJob({ ...base, status: 'done', brief, picture: true, meter })).toMatchObject({ meter });
+    expect(readJob({ ...base, status: 'failed', error: 'Busy.', meter })).toMatchObject({ meter });
+    expect(readJob({ ...base, status: 'stopped', meter })).toMatchObject({ meter });
+    expect(jobMeter(readJob({ ...base, status: 'running', meter }))).toBeUndefined();
+    expect(jobMeter(null)).toBeUndefined();
+  });
+
+  it('drops a meter with any number that is missing, negative, not finite or absurd', () => {
+    expect(readMeter(meter)).toEqual(meter);
+    expect(readMeter({ ...meter, usd: -1 })).toBeNull();
+    expect(readMeter({ ...meter, usd: Number.NaN })).toBeNull();
+    expect(readMeter({ ...meter, roomSpentUsd: '0.05' })).toBeNull();
+    expect(readMeter({ ...meter, inputTokens: 1e12 })).toBeNull();
+    expect(readMeter({ ...meter, roomBudgetUsd: undefined })).toBeNull();
+    expect(readMeter('meter')).toBeNull();
+    expect(readJob({ ...base, status: 'stopped', meter: { usd: 'free' } })).not.toHaveProperty('meter');
+  });
+
+  it('reads cacheHit and estimated only as a real true', () => {
+    expect(readMeter({ ...meter, cacheHit: 'yes', estimated: 1 })).toMatchObject({ cacheHit: false, estimated: false });
+  });
+
+  it("gives the share of the room's budget used today as a whole percentage between 0 and 100", () => {
+    expect(budgetUsedPercent(meter)).toBe(11);
+    expect(budgetUsedPercent({ ...meter, roomSpentUsd: 0 })).toBe(0);
+    expect(budgetUsedPercent({ ...meter, roomSpentUsd: 0.6 })).toBe(100);
+    expect(budgetUsedPercent({ ...meter, roomBudgetUsd: 0 })).toBe(100);
   });
 });

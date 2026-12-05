@@ -32,6 +32,15 @@ describe('createRoomJobs', () => {
     expect(s.job('room-2')).toBeUndefined();
   });
 
+  it('adds the cost meter when one is given, and none otherwise', () => {
+    const s = setup();
+    const meter = { usd: 0.01773, estimated: false, inputTokens: 1685, outputTokens: 713, cacheHit: false, roomSpentUsd: 0.05, roomBudgetUsd: 0.5 };
+    s.jobs.finish('room-1', s.jobs.start('room-1'), { status: 'stopped' }, meter);
+    expect(s.job('room-1')).toMatchObject({ status: 'stopped', meter });
+    s.jobs.finish('room-2', s.jobs.start('room-2'), { status: 'stopped' });
+    expect(s.job('room-2')).not.toHaveProperty('meter');
+  });
+
   it('records a done job with the brief, whether there is a picture, and when it ended', () => {
     const s = setup();
     const id = s.jobs.start('room-1');

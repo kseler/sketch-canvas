@@ -47,3 +47,18 @@ describe('ResultPanel actions', () => {
     expect(screen.getByRole('button', { name: /Try again/ })).toBeTruthy();
   });
 });
+
+describe('ResultPanel cost meter', () => {
+  it('shows the room budget as a bar with a percentage, and no dollars', () => {
+    render(<ResultPanel {...props()} budgetUsed={11} />);
+    expect(screen.getByText('11% used')).toBeTruthy();
+    expect(screen.queryByText(/\$/)).toBeNull();
+    const bar = screen.getByRole('progressbar', { name: /Room budget today/ });
+    expect(bar.getAttribute('aria-valuenow')).toBe('11');
+  });
+
+  it('hides it while a job runs', () => {
+    render(<ResultPanel {...props()} busy budgetUsed={11} />);
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
+});

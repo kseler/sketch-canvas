@@ -11,7 +11,8 @@ import { PictureStorageError, type MakePicture } from './picture';
 import { decodeBase64, readPngInfo } from './png';
 import { resultKey, type CachedResult, type ResultCache } from './resultCache';
 import { ROOM_ID } from './roomId';
-import type { JobOutcome, RoomJobs } from './roomJobs';
+import { emptyJobCost, measureJobCost, type JobCost } from './jobCost';
+import type { JobMeter, JobOutcome, RoomJobs } from './roomJobs';
 import type { RoomLocks } from './roomLocks';
 import type { Tracing } from './tracing';
 
@@ -41,6 +42,12 @@ const StopRequest = z.object({ stopCode: z.string().regex(STOP_CODE) });
 const tooLarge = { error: 'The sketch is too large.' };
 
 type SketchImage = { base64: string; width: number; height: number };
+// What a room has spent today and its daily budget (cost.ts spentUsd, config.ts ROOM_BUDGET_USD).
+export type RoomSpend = (roomId: string) => { spentUsd: number; budgetUsd: number };
+
+// Dollars to the micro-dollar the budget counts in, so sums of floats don't show as 0.017530000000000001.
+const roundUsd = (usd: number): number => Math.round(usd * 1_000_000) / 1_000_000;
+
 // One job's input. `key` is its result-cache key (resultCache.ts).
 type JobInput = { roomId: string; id: string; image: SketchImage; key: string; fresh: boolean };
 
@@ -169,6 +176,7 @@ export function createGenerateRoute({
   isRoomOpen,
   limits = DEFAULT_JOB_LIMITS,
   traceJob = (_job, work) => work(),
+  roomSpend,
 }: {
   locks: RoomLocks;
   jobs: RoomJobs;
@@ -187,6 +195,9 @@ export function createGenerateRoute({
   limits?: JobLimits;
   // Runs a job's work as one trace (tracing.ts). Without it, the work just runs.
   traceJob?: TraceJob;
+  // What the room has spent today and its daily budget, for the cost meter. Without it, jobs end
+  // with no meter.
+  roomSpend?: RoomSpend;
 }) {
   let running = 0;
   // Running jobs by stop code. A job is in here from its start until it ends, however it ends.
@@ -213,11 +224,15 @@ export function createGenerateRoute({
   ): Promise<void> {
     let outcome: JobOutcome;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Every paid call of this job adds to it (jobCost.ts); read when the job ends, however it ends.
+    const cost = emptyJobCost();
+    let cacheHit = false;
     try {
       try {
         // Looked up when the job starts, so the trace can say whether it was a cache hit. Inside
         // the try: if it throws, the job fails and the room is still freed.
         const hit = findHit(job);
+        cacheHit = hit !== undefined;
         const deadline = new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => reject(new JobTimeoutError()), limits.jobTimeoutMs);
         });
@@ -230,8 +245,10 @@ export function createGenerateRoute({
         // and a picture that arrives that late is still shared; the job already says it failed,
         // and the room is free again. Promise.race also handles a late rejection.
         outcome = await Promise.race([
-          traceJob({ roomId: job.roomId, jobId: job.id, cacheHit: hit !== undefined }, () =>
-            hit ? Promise.resolve<JobOutcome>({ status: 'done', brief: hit.brief, picture: true }) : makeOutcome(describe, job, stop.signal),
+          measureJobCost(cost, () =>
+            traceJob({ roomId: job.roomId, jobId: job.id, cacheHit }, () =>
+              hit ? Promise.resolve<JobOutcome>({ status: 'done', brief: hit.brief, picture: true }) : makeOutcome(describe, job, stop.signal),
+            ),
           ),
           deadline,
           stopped,
@@ -241,7 +258,11 @@ export function createGenerateRoute({
       } finally {
         clearTimeout(timer);
       }
-      jobs.finish(job.roomId, job.id, outcome);
+      // On Stop the job's race ends on the `stopped` promise while the cut-off paid call is still
+      // unwinding through paidCall (microtasks only, up to logging its estimate). Waiting one turn
+      // of the event loop lets that finish, so the meter includes it every time.
+      if (outcome.status === 'stopped') await new Promise((resolve) => setImmediate(resolve));
+      jobs.finish(job.roomId, job.id, outcome, meterFor(job.roomId, cost, cacheHit));
     } catch (error) {
       console.error(`generate: could not record the job (${nameOf(error)})`);
       // Once more with a plain failure, so the room's job doesn't say "running" (and grey out
@@ -257,6 +278,22 @@ export function createGenerateRoute({
       coolDown(job.roomId);
       release();
     }
+  }
+
+  // The cost meter for a job that just ended. A paid call still running then (after the deadline)
+  // isn't in it; the cost log and the room's total still count it.
+  function meterFor(roomId: string, cost: JobCost, cacheHit: boolean): JobMeter | undefined {
+    if (!roomSpend) return undefined;
+    const room = roomSpend(roomId);
+    return {
+      usd: roundUsd(cost.usd),
+      estimated: cost.estimated,
+      inputTokens: cost.inputTokens,
+      outputTokens: cost.outputTokens,
+      cacheHit,
+      roomSpentUsd: roundUsd(room.spentUsd),
+      roomBudgetUsd: room.budgetUsd,
+    };
   }
 
   async function makeOutcome(describe: DescribeSketch, { roomId, image, key }: JobInput, signal: AbortSignal): Promise<JobOutcome> {
@@ -339,6 +376,8 @@ export function createGenerateRoute({
       if (!parsed.success) return c.json({ error: 'Invalid request.' }, 400);
       const controller = stops.get(parsed.data.stopCode);
       if (!controller) return c.json({ error: 'Nothing to stop.' }, 404);
+      // A code works once: the job can take a moment to end (see run), and a second Stop is 404.
+      stops.delete(parsed.data.stopCode);
       controller.abort(new JobStoppedError());
       return c.body(null, 204);
     },

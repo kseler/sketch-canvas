@@ -67,6 +67,32 @@
   color: var(--danger);
 }
 
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.budgetLabel {
+  display: flex;
+  justify-content: space-between;
+}
+
+.budgetBar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.budgetFill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
 /* On a narrow screen the panel takes the whole width instead of pushing the canvas. */
 @media (max-width: 720px) {
   .panel {
