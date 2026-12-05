@@ -29,20 +29,9 @@ export function joinRoom(name: string): Room {
   const images = doc.getArray<unknown>('images');
   const job = doc.getMap<unknown>(JOB_MAP);
 
-  // y-websocket does not announce leaving when a browser page closes, so others would keep seeing
-  // us for up to 30s (the awareness timeout). Clearing our state on pagehide tells them right away.
-  // If the page comes back from the back/forward cache, re-announce the state we had.
-  let beforeLeaving: ReturnType<typeof provider.awareness.getLocalState> = null;
-  const leave = () => {
-    beforeLeaving = provider.awareness.getLocalState();
-    provider.awareness.setLocalState(null);
-  };
-  const comeBack = (e: PageTransitionEvent) => {
-    if (e.persisted && beforeLeaving) provider.awareness.setLocalState(beforeLeaving);
-  };
-  window.addEventListener('pagehide', leave);
-  window.addEventListener('pageshow', comeBack);
-
+  // No leave handler: when the page closes, the server removes our presence as soon as the socket
+  // closes. (Closing one of several tabs of the room in one browser can leave that tab visible
+  // until the 30s awareness timeout; accepted.)
   return {
     name,
     doc,
@@ -51,8 +40,6 @@ export function joinRoom(name: string): Room {
     job,
     awareness: provider.awareness,
     destroy: () => {
-      window.removeEventListener('pagehide', leave);
-      window.removeEventListener('pageshow', comeBack);
       provider.destroy();
       doc.destroy();
     },
