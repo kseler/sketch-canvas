@@ -7,3 +7,7 @@ cost-log.jsonl
 .DS_Store
 # Generated pictures (stored by the server, never committed)
 apps/server/data/
+# Eval pictures (about 40 MB a run); the numbers in each run folder are committed
+apps/server/evals/runs/*/pictures/
+# Eval sketches stay out of the repo (pass --sketches <folder>)
+apps/server/evals/sketches/

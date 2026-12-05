@@ -15,8 +15,8 @@ import tseslint from 'typescript-eslint';
 // it, and hands out only those calls, never a client. Anything else reaching a provider could make
 // calls the caps never see. This is a guard-rail against mistakes, not a wall: code review still
 // matters (eslint-disable for these rules is refused by lintRules.test.ts).
-const AI_WRAPPERS = ['apps/server/src/describeSketch.ts', 'apps/server/src/generateImage.ts', 'apps/server/src/moderation.ts'];
-const ONLY_WRAPPERS = 'Only the AI wrappers (describeSketch.ts, generateImage.ts, moderation.ts) may reach an AI service, so every paid call goes through paidCall.';
+const AI_WRAPPERS = ['apps/server/src/describeSketch.ts', 'apps/server/src/generateImage.ts', 'apps/server/src/moderation.ts', 'apps/server/src/judge.ts'];
+const ONLY_WRAPPERS = 'Only the AI wrappers (describeSketch.ts, generateImage.ts, moderation.ts, judge.ts) may reach an AI service, so every paid call goes through paidCall.';
 
 // AI SDKs and clients: ours, and the usual others, so a new one is a deliberate change here.
 const AI_PACKAGES = ['@anthropic-ai/sdk', 'openai', 'ai', '@google/genai', '@google/generative-ai', 'replicate', 'cohere-ai', 'groq-sdk'];

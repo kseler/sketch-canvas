@@ -127,8 +127,15 @@ In Claude Code, for example:
 A hook (`.claude/hooks/check-before-commit.sh`) runs lint, typecheck and tests before Claude Code
 commits.
 
+## Evals
+
+21 sketches through three setups, scored by an AI judge and checked by hand: the brief beats
+sending the sketch straight to the image model, and the low image tier is as good as medium for
+72% less. The hand check also showed the judge overrating one setup by over a point, which is the
+next thing to fix. Details, numbers and how to run it: [apps/server/evals/README.md](apps/server/evals/README.md).
+
 ## Next (planned)
 
-- Draft-then-final generation and a cost meter.
-- Evals for the brief and the picture.
+- Fix the eval judge's rubric ("is it a finished picture?") and rerun.
+- Draft-then-final generation.
 - Later: undo and redo, text, shapes and a select tool.

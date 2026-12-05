@@ -88,7 +88,7 @@ describe('only the AI wrappers may use an AI SDK', () => {
     expect(await rulesHit(WEB_FILE, "import OpenAI from 'openai';\nexport const o = OpenAI;\n")).toContain('@typescript-eslint/no-restricted-imports');
   });
 
-  it.each(['apps/server/src/describeSketch.ts', 'apps/server/src/generateImage.ts', 'apps/server/src/moderation.ts', 'apps/server/src/index.ts'])(
+  it.each(['apps/server/src/describeSketch.ts', 'apps/server/src/generateImage.ts', 'apps/server/src/moderation.ts', 'apps/server/src/judge.ts', 'apps/server/src/index.ts'])(
     'passes %s as it is',
     async (file) => {
       expect(await rulesHit(file, await readFile(`${ROOT}${file}`, 'utf8'))).toEqual([]);

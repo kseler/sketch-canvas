@@ -18,6 +18,15 @@ export const TEXT_PRICES = {
     longInputPerMTok: 0.5,
     longOutputPerMTok: 2.5,
   },
+  // The evals' judge (judge.ts). $2 / $10 per million tokens (claude-api skill models.md, Dec 5).
+  // No separate long-prompt rate is listed; the judge's prompts are about 3,000 tokens anyway.
+  'claude-sonnet-5-5': {
+    inputPerMTok: 2,
+    outputPerMTok: 10,
+    longPromptFrom: 1_000_001,
+    longInputPerMTok: 2,
+    longOutputPerMTok: 10,
+  },
 } as const satisfies Record<string, TextPrice>;
 
 export type TextModel = keyof typeof TEXT_PRICES;

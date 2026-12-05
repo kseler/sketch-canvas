@@ -1,0 +1,92 @@
+[
+  {
+    "sketch": "sketch-2026-12-05T16-41-22-644Z.png",
+    "setup": "A",
+    "sketchFile": "sketches/sketch-2026-12-05T16-41-22-644Z.png",
+    "picture": "runs/2026-12-05T17-49-48-147Z/pictures/sketch-2026-12-05T16-41-22-644Z-A.png",
+    "layout": 5,
+    "subject": 4,
+    "flaws": 3
+  },
+  {
+    "sketch": "sketch-2026-12-05T16-41-22-644Z.png",
+    "setup": "B",
+    "sketchFile": "sketches/sketch-2026-12-05T16-41-22-644Z.png",
+    "picture": "runs/2026-12-05T17-49-48-147Z/pictures/sketch-2026-12-05T16-41-22-644Z-B.png",
+    "layout": 5,
+    "subject": 5,
+    "flaws": 5
+  },
+  {
+    "sketch": "sketch-2026-12-05T16-38-15-189Z.png",
+    "setup": "C",
+    "sketchFile": "sketches/sketch-2026-12-05T16-38-15-189Z.png",
+    "picture": "runs/2026-12-05T17-49-48-147Z/pictures/sketch-2026-12-05T16-38-15-189Z-C.png",
+    "layout": 5,
+    "subject": 5,
+    "flaws": 5
+  },
+  {
+    "sketch": "sketch-2026-12-05T16-31-19-411Z.png",
+    "setup": "A",
+    "sketchFile": "sketches/sketch-2026-12-05T16-31-19-411Z.png",
+    "picture": "runs/2026-12-05T17-49-48-147Z/pictures/sketch-2026-12-05T16-31-19-411Z-A.png",
+    "layout": 5,
+    "subject": 5,
+    "flaws": 3
+  },
+  {
+    "sketch": "sketch-2026-12-05T16-38-15-189Z.png",
+    "setup": "B",
+    "sketchFile": "sketches/sketch-2026-12-05T16-38-15-189Z.png",
+    "picture": "runs/2026-12-05T17-49-48-147Z/pictures/sketch-2026-12-05T16-38-15-189Z-B.png",
+    "layout": 5,
+    "subject": 3,
+    "flaws": 4
+  },
+  {
+    "sketch": "sketch-2026-12-05T16-43-14-080Z.png",
+    "setup": "C",
+    "sketchFile": "sketches/sketch-2026-12-05T16-43-14-080Z.png",
+    "picture": "runs/2026-12-05T17-49-48-147Z/pictures/sketch-2026-12-05T16-43-14-080Z-C.png",
+    "layout": 1,
+    "subject": 2,
+    "flaws": 1
+  },
+  {
+    "sketch": "sketch-2026-12-05T16-38-38-043Z.png",
+    "setup": "A",
+    "sketchFile": "sketches/sketch-2026-12-05T16-38-38-043Z.png",
+    "picture": "runs/2026-12-05T17-49-48-147Z/pictures/sketch-2026-12-05T16-38-38-043Z-A.png",
+    "layout": 5,
+    "subject": 2,
+    "flaws": 4
+  },
+  {
+    "sketch": "sketch-2026-12-05T16-29-30-055Z.png",
+    "setup": "B",
+    "sketchFile": "sketches/sketch-2026-12-05T16-29-30-055Z.png",
+    "picture": "runs/2026-12-05T17-49-48-147Z/pictures/sketch-2026-12-05T16-29-30-055Z-B.png",
+    "layout": 5,
+    "subject": 5,
+    "flaws": 4
+  },
+  {
+    "sketch": "sketch-2026-12-05T16-32-08-414Z.png",
+    "setup": "C",
+    "sketchFile": "sketches/sketch-2026-12-05T16-32-08-414Z.png",
+    "picture": "runs/2026-12-05T17-49-48-147Z/pictures/sketch-2026-12-05T16-32-08-414Z-C.png",
+    "layout": 5,
+    "subject": 4,
+    "flaws": 5
+  },
+  {
+    "sketch": "sketch-2026-12-05T16-36-19-879Z.png",
+    "setup": "A",
+    "sketchFile": "sketches/sketch-2026-12-05T16-36-19-879Z.png",
+    "picture": "runs/2026-12-05T17-49-48-147Z/pictures/sketch-2026-12-05T16-36-19-879Z-A.png",
+    "layout": 1,
+    "subject": 1,
+    "flaws": 1
+  }
+]

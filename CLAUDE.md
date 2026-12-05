@@ -27,7 +27,7 @@ control, evals and guardrails. The day-by-day plan is in the doc linked from REA
 3. Every paid call (vision or image) goes through one wrapper, `paidCall` in apps/server/src/cost.ts:
    it reserves the estimated cost against the daily caps before the call and logs the real cost to
    `cost-log.jsonl` after it. No paid call may bypass it. ESLint enforces this: only the AI wrappers
-   (`describeSketch.ts`, `generateImage.ts`, `moderation.ts`) may import an AI SDK
+   (`describeSketch.ts`, `generateImage.ts`, `moderation.ts`, and `judge.ts` for the evals) may import an AI SDK
    (`eslint.config.js`, checked by `apps/server/src/lintRules.test.ts`).
 4. Development uses the cheapest image tier. Higher tiers only for the evals.
 5. Keep functions small and typed. No `any` without a comment saying why.
