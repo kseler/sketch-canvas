@@ -12,7 +12,7 @@ import { usePeople } from './hooks/usePeople';
 import { useRoomName } from './hooks/useRoomName';
 import { exportSketch } from './lib/exportSketch';
 import { requestGenerate, requestStop } from './lib/generateClient';
-import { isActive, jobText } from './lib/jobs';
+import { budgetUsedPercent, isActive, jobMeter, jobText } from './lib/jobs';
 import { resultButton, viewedAfterLooking } from './lib/resultButton';
 import { readStrokes } from './lib/strokes';
 import { COLORS, ERASER_SCALE, type Size } from './lib/tools';
@@ -149,6 +149,8 @@ export function App() {
     if (error) writeNote(forRoom, error);
   };
   const shownJob = job && seenOrMine.has(job.id) ? job : null;
+  // The cost meter: the last ended job's, shown to everyone in the room.
+  const meter = jobMeter(job);
 
   return (
     <div className={styles.app}>
@@ -195,6 +197,7 @@ export function App() {
               canRegenerate={canGenerate}
               onRegenerate={() => void generate({ fresh: true })}
               onStop={stopCode ? () => void stop() : undefined}
+              budgetUsed={meter ? budgetUsedPercent(meter) : undefined}
               onClose={closePanel}
             />
           </>

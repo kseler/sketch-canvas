@@ -16,11 +16,13 @@ type Props = {
   onRegenerate: () => void;
   // Set only for whoever started the running job: shows Stop in place of Regenerate.
   onStop?: () => void;
+  // The cost meter: the share of the room's daily budget used (0-100) after the last finished job.
+  budgetUsed?: number;
   onClose: () => void;
 };
 
 // "Generated result": slides in from the right over the pushed-aside canvas (App.module.css).
-export function ResultPanel({ open, images, busy, status, failed, canRegenerate, onRegenerate, onStop, onClose }: Props) {
+export function ResultPanel({ open, images, busy, status, failed, canRegenerate, onRegenerate, onStop, budgetUsed, onClose }: Props) {
   const closeButton = useRef<HTMLButtonElement>(null);
 
   // Escape closes it, like the overlay and the ✕, unless something on top (the "⋯" menu, the name
@@ -86,6 +88,25 @@ export function ResultPanel({ open, images, busy, status, failed, canRegenerate,
           )
         }
       />
+
+      {budgetUsed !== undefined && !busy && (
+        <div className={styles.meter}>
+          <div className={styles.budgetLabel} id="room-budget-label">
+            <span>Room budget today</span>
+            <span>{budgetUsed}% used</span>
+          </div>
+          <div
+            className={styles.budgetBar}
+            role="progressbar"
+            aria-labelledby="room-budget-label"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={budgetUsed}
+          >
+            <div className={styles.budgetFill} style={{ width: `${budgetUsed}%` }} />
+          </div>
+        </div>
+      )}
     </aside>
   );
 }
