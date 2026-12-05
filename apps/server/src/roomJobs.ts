@@ -12,14 +12,30 @@ import { SERVER_ORIGIN } from './roomImages';
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'stopped';
 
 type JobBase = { kind: 'job'; id: string; startedAt: string };
+
+// The cost meter, written when a job ends: what this job cost (its paid calls; 0 for a cache hit)
+// and what the room has spent today against its daily budget. Shown to everyone in the room.
+// Latency is in the cost log and the trace, not here: players don't need it.
+export type JobMeter = {
+  usd: number;
+  // A call was cut off or failed and counted at its estimate: `usd` is "up to", not exact.
+  estimated: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  cacheHit: boolean;
+  roomSpentUsd: number;
+  roomBudgetUsd: number;
+};
+type Ended = { finishedAt: string; meter?: JobMeter };
+
 export type JobRecord =
   | (JobBase & { status: 'queued' | 'running' })
   // `picture`: false when the server has no image key and stopped after the brief.
-  | (JobBase & { status: 'done'; finishedAt: string; brief: SketchBrief; picture: boolean })
+  | (JobBase & Ended & { status: 'done'; brief: SketchBrief; picture: boolean })
   // `error`: one of our own fixed messages (generate.ts), never text from a model or a provider.
-  | (JobBase & { status: 'failed'; finishedAt: string; error: string })
+  | (JobBase & Ended & { status: 'failed'; error: string })
   // The person who started it clicked Stop (generate.ts). Not an error: no message.
-  | (JobBase & { status: 'stopped'; finishedAt: string });
+  | (JobBase & Ended & { status: 'stopped' });
 
 export type JobOutcome =
   | { status: 'done'; brief: SketchBrief; picture: boolean }
@@ -61,8 +77,9 @@ export type RoomJobs = {
   open(roomId: string): void;
   // Writes a new running job and returns its id.
   start(roomId: string): string;
-  // Writes how the job ended. Does nothing if another job has replaced it since.
-  finish(roomId: string, jobId: string, outcome: JobOutcome): void;
+  // Writes how the job ended, with its cost meter if given. Does nothing if another job has
+  // replaced it since.
+  finish(roomId: string, jobId: string, outcome: JobOutcome, meter?: JobMeter): void;
 };
 
 // `getDoc` is y-websocket's getYDoc. `newId` and `now` are for tests.
@@ -93,11 +110,12 @@ export function createRoomJobs({
       return id;
     },
 
-    finish(roomId, jobId, outcome) {
+    finish(roomId, jobId, outcome, meter) {
       const doc = getDoc(roomId);
       const current = serverJob.get(doc);
       if (current?.id !== jobId) return;
-      write(doc, { kind: 'job', id: jobId, startedAt: current.startedAt, finishedAt: now().toISOString(), ...outcome });
+      const ended = { kind: 'job' as const, id: jobId, startedAt: current.startedAt, finishedAt: now().toISOString() };
+      write(doc, { ...ended, ...outcome, ...(meter ? { meter: { ...meter } } : {}) });
     },
   };
 }

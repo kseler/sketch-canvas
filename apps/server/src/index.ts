@@ -9,6 +9,7 @@ import { createCostTracker } from './cost';
 import { BRIEF_MODEL, createDescribeSketchForKey } from './describeSketch';
 import { createPictureCallsForKey, DEV_IMAGE_TIER, IMAGE_MODEL } from './generateImage';
 import { createImageStore } from './imageStore';
+import { addToJobCost } from './jobCost';
 import { MODERATION_MODEL } from './moderation';
 import { createMakePicture, type MakePicture } from './picture';
 import { createRoomImages } from './roomImages';
@@ -54,7 +55,11 @@ const limits = readBudgetLimits(process.env);
 const costs = createCostTracker({
   limits,
   logPath: fileURLToPath(new URL('../cost-log.jsonl', import.meta.url)),
-  onEntry: tracing.recordCost,
+  // Each logged call goes on its trace run and into its job's cost meter. Neither throws.
+  onEntry: (entry) => {
+    tracing.recordCost(entry);
+    addToJobCost(entry);
+  },
 });
 const { skipped } = await costs.loadToday();
 console.log(
@@ -120,6 +125,7 @@ const app = createApp({
   images,
   isRoomOpen,
   traceJob: tracing.job,
+  roomSpend: (roomId) => ({ spentUsd: costs.spentUsd(roomId), budgetUsd: limits.roomDailyUsd }),
 });
 const server = serve({ fetch: app.fetch, port: PORT }) as Server;
 

@@ -10,7 +10,9 @@ import { ContentFlaggedError, ModerationUnavailableError } from './moderation';
 import { PictureStorageError, type MakePicture } from './picture';
 import type { ResultCache } from './resultCache';
 import type { ImageRecord } from './roomImages';
-import type { JobOutcome, RoomJobs } from './roomJobs';
+import type { JobMeter, JobOutcome, RoomJobs } from './roomJobs';
+import { createCostTracker, type CostTracker } from './cost';
+import { addToJobCost } from './jobCost';
 import { createImageStore, type ImageStore } from './imageStore';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -27,15 +29,15 @@ const fakeDescribe: DescribeSketch = async (request) => {
 // ended. The work runs after the 202 answer, so tests wait for `finished` rather than the reply.
 function fakeJobs() {
   const started: string[] = [];
-  const finished: Array<{ roomId: string; jobId: string; outcome: JobOutcome }> = [];
+  const finished: Array<{ roomId: string; jobId: string; outcome: JobOutcome; meter?: JobMeter }> = [];
   const jobs: RoomJobs = {
     open: () => {},
     start: (roomId) => {
       started.push(roomId);
       return `job-${started.length}`;
     },
-    finish: (roomId, jobId, outcome) => {
-      finished.push({ roomId, jobId, outcome });
+    finish: (roomId, jobId, outcome, meter) => {
+      finished.push({ roomId, jobId, outcome, ...(meter ? { meter } : {}) });
     },
   };
   const settled = (count = 1) => vi.waitFor(() => expect(finished.length).toBeGreaterThanOrEqual(count));
@@ -1141,5 +1143,114 @@ describe('result cache', () => {
       body: JSON.stringify({ ...validBody, fresh: 'yes' }),
     });
     expect(res.status).toBe(400);
+  });
+});
+
+describe('cost meter', () => {
+  const ID = '3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b';
+  const picture: ImageRecord = { kind: 'image', id: ID, url: `/api/images/${ID}.png`, x: 0, y: 0, w: 800, h: 600, createdAt: '2026-12-05T12:00:00.000Z' };
+  let dir = '';
+  afterEach(async () => {
+    if (dir) await rm(dir, { recursive: true, force: true });
+    dir = '';
+  });
+
+  // A real cost tracker (its own temporary log) wired like index.ts: each logged call goes into
+  // its job's meter. The fake steps pay through it like the real ones.
+  async function setup({
+    brief = { ok: true, brief: FAKE_BRIEF },
+    withSpend = true,
+    hangBrief = false,
+    traceJob,
+  }: { brief?: BriefOutcome; withSpend?: boolean; hangBrief?: boolean; traceJob?: TraceJob } = {}) {
+    dir = await mkdtemp(path.join(tmpdir(), 'meter-'));
+    const costs: CostTracker = createCostTracker({
+      limits: { dailyUsd: 2, roomDailyUsd: 0.5 },
+      logPath: path.join(dir, 'cost-log.jsonl'),
+      onEntry: addToJobCost,
+    });
+    const pay = <T>(roomId: string, kind: 'vision' | 'image', usd: number, inputTokens: number, outputTokens: number, value: T, signal?: AbortSignal) =>
+      costs.paidCall({ roomId, kind, model: 'm', estimateUsd: 0.05, timeoutMs: 1_000, signal }, async () => ({ value, usd, inputTokens, outputTokens }));
+    // hangBrief: the brief call never answers, until Stop cuts it off.
+    const hang = (roomId: string, signal?: AbortSignal) =>
+      costs.paidCall<BriefOutcome>({ roomId, kind: 'vision', model: 'm', estimateUsd: 0.0008, timeoutMs: 1_000, signal }, () => new Promise<never>(() => {}));
+    const describeSketch: DescribeSketch = ({ roomId, signal }) => (hangBrief ? hang(roomId, signal) : pay(roomId, 'vision', 0.0002, 1557, 150, brief, signal));
+    const shown = new Map<string, string>();
+    const makePicture: MakePicture = async ({ roomId }) => {
+      shown.set(roomId, ID);
+      return pay(roomId, 'image', 0.0175, 128, 563, picture);
+    };
+    const j = fakeJobs();
+    const a = testApp({
+      describeSketch,
+      makePicture,
+      latestPictureId: (roomId) => shown.get(roomId) ?? null,
+      jobs: j.jobs,
+      ...(traceJob ? { traceJob } : {}),
+      ...(withSpend ? { roomSpend: (roomId: string) => ({ spentUsd: costs.spentUsd(roomId), budgetUsd: 0.5 }) } : {}),
+    });
+    let sent = 0;
+    async function generate(body: object = validBody, { thenStop = false } = {}) {
+      const res = await a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      expect(res.status).toBe(202);
+      if (thenStop) {
+        const { stopCode } = (await res.json()) as { stopCode: string };
+        // Stop only once the call is running (its estimate reserved).
+        await vi.waitFor(() => expect(costs.spentUsd('room-1')).toBeGreaterThan(0));
+        const stopped = await a.request('/api/generate/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stopCode }) });
+        expect(stopped.status).toBe(204);
+      }
+      sent += 1;
+      await j.settled(sent);
+      return j.finished[sent - 1]!;
+    }
+    return { generate };
+  }
+
+  it("puts the job's paid calls and the room's spend today on the finished job", async () => {
+    const s = await setup();
+    const { meter } = await s.generate();
+    expect(meter).toEqual({ usd: 0.0177, estimated: false, inputTokens: 1685, outputTokens: 713, cacheHit: false, roomSpentUsd: 0.0177, roomBudgetUsd: 0.5 });
+  });
+
+  it('shows a cache hit as free, with the room total unchanged', async () => {
+    const s = await setup();
+    await s.generate();
+    const { meter } = await s.generate();
+    expect(meter).toEqual({ usd: 0, estimated: false, inputTokens: 0, outputTokens: 0, cacheHit: true, roomSpentUsd: 0.0177, roomBudgetUsd: 0.5 });
+  });
+
+  it('counts what a failed job already paid for', async () => {
+    const s = await setup({ brief: { ok: false, reason: 'invalid' } });
+    const { outcome, meter } = await s.generate();
+    expect(outcome.status).toBe('failed');
+    expect(meter).toMatchObject({ usd: 0.0002, inputTokens: 1557, outputTokens: 150, roomSpentUsd: 0.0002 });
+  });
+
+  it("keeps each room's job cost apart", async () => {
+    const s = await setup();
+    await s.generate();
+    const { meter } = await s.generate({ ...validBody, roomId: 'room-2' });
+    expect(meter).toMatchObject({ usd: 0.0177, roomSpentUsd: 0.0177 });
+  });
+
+  it("counts a call cut off by Stop at its estimate, marked as estimated, every time", async () => {
+    const s = await setup({ hangBrief: true });
+    for (let i = 0; i < 5; i += 1) {
+      const { outcome, meter } = await s.generate(validBody, { thenStop: true });
+      expect(outcome).toEqual({ status: 'stopped' });
+      expect(meter).toMatchObject({ usd: 0.0008, estimated: true, inputTokens: 0, outputTokens: 0 });
+    }
+  });
+
+  it('still attributes the cost when the trace wrapper defers the work', async () => {
+    const traceJob: TraceJob = (_job, work) => new Promise((resolve, reject) => setTimeout(() => void work().then(resolve, reject), 1));
+    const s = await setup({ traceJob });
+    expect((await s.generate()).meter).toMatchObject({ usd: 0.0177, inputTokens: 1685, outputTokens: 713 });
+  });
+
+  it('ends jobs without a meter when the server gives no room spend', async () => {
+    const s = await setup({ withSpend: false });
+    expect(await s.generate()).not.toHaveProperty('meter');
   });
 });
