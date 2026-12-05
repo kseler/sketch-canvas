@@ -13,6 +13,7 @@ import {
   ImageBlockedError,
   InvalidImageError,
   isImageNotBilled,
+  MAX_INPUT_IMAGE_TOKENS,
   MAX_PROMPT_BYTES,
   openAiImageClient,
   readGeneratedImage,
@@ -97,12 +98,47 @@ describe('createGenerateImage request', () => {
     expect(Buffer.from(picture.png).equals(pngBytes(1024, 768))).toBe(true);
   });
 
-  it('refuses image-to-image, which is not built, without calling the client or reserving money', async () => {
+  it('refuses image-to-image with a client that has no edit, without reserving money', async () => {
     const s = setup(async () => goodReply());
-    await expect(s.generateImage({ ...request, image: new Uint8Array([1]) })).rejects.toThrow();
+    await expect(s.generateImage({ ...request, image: pngBytes(800, 600) })).rejects.toThrow();
     expect(s.client.generate).not.toHaveBeenCalled();
     expect(s.costs.spentUsd()).toBe(0);
     expect(await readLog()).toEqual([]);
+  });
+
+  describe('image-to-image', () => {
+    function editSetup(edit: NonNullable<ImageClient['edit']>) {
+      const client = { generate: vi.fn(async () => goodReply()), edit: vi.fn(edit) };
+      const costs = createCostTracker({ limits, logPath, now: () => new Date('2026-11-24T12:00:00Z') });
+      return { client, costs, generateImage: createGenerateImage({ client, costs }) };
+    }
+
+    it('sends the image to edit with the same fixed settings, and no moderation field', async () => {
+      const s = editSetup(async () => goodReply());
+      const sketch = pngBytes(800, 600);
+      await s.generateImage({ ...request, image: sketch });
+      expect(s.client.generate).not.toHaveBeenCalled();
+      const [image, body] = s.client.edit.mock.calls[0]!;
+      expect(image).toBe(sketch);
+      expect(body).toEqual({ model: 'gpt-image-2.6-flare', prompt: request.prompt, size: '1024x768', quality: 'low', complexity: 'medium', output_format: 'png', n: 1 });
+    });
+
+    it('prices the input image tokens the reply reports, and reserves room for them', async () => {
+      const u = { input_tokens: 1300, output_tokens: 563, total_tokens: 1863, input_tokens_details: { text_tokens: 100, image_tokens: 1200 } };
+      const s = editSetup(async () => goodReply(u));
+      await s.generateImage({ ...request, image: pngBytes(800, 600) });
+      const [entry] = await readLog();
+      expect(entry?.usd).toBeCloseTo(imageCostUsd(IMAGE_MODEL, { textInputTokens: 100, imageInputTokens: 1200, outputTokens: 563 }), 10);
+      expect(MAX_INPUT_IMAGE_TOKENS).toBeGreaterThanOrEqual(1200);
+    });
+
+    it('refuses an input that is not a PNG or is too large, without calling or reserving', async () => {
+      const s = editSetup(async () => goodReply());
+      await expect(s.generateImage({ ...request, image: new Uint8Array([1, 2, 3]) })).rejects.toThrow(RangeError);
+      await expect(s.generateImage({ ...request, image: pngBytes(3000, 600) })).rejects.toThrow(RangeError);
+      expect(s.client.edit).not.toHaveBeenCalled();
+      expect(s.costs.spentUsd()).toBe(0);
+    });
   });
 
   it('accepts a prompt of exactly MAX_PROMPT_BYTES', async () => {
