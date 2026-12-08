@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { capChars, cleanText, readBrief } from './brief';
 
-const brief = { subject: 'a cat on a hill', style: 'watercolor', mood: 'calm', palette: ['#3a7bd5', '#f5d76e'], composition: 'cat centered', lettering: '' };
+const brief = { subject: 'a cat on a hill', style: 'watercolor', mood: 'calm', palette: ['#3a7bd5', '#f5d76e'], composition: 'cat centered' };
 
 describe('readBrief', () => {
   it('reads a valid brief', () => {
@@ -50,41 +50,6 @@ describe('readBrief', () => {
 
   it('caps long brief text at 300 characters', () => {
     expect(readBrief({ ...brief, subject: 's'.repeat(1000) })?.subject).toHaveLength(300);
-  });
-
-  describe('lettering', () => {
-    const letter = (lettering: unknown) => readBrief({ ...brief, lettering })?.lettering;
-
-    it('keeps lettering as sent', () => {
-      expect(letter('OPEN')).toBe('OPEN');
-    });
-
-    it('becomes an empty string when missing', () => {
-      const { lettering: _omit, ...withoutLettering } = brief;
-      expect(readBrief(withoutLettering)).toEqual({ ...brief, lettering: '' });
-    });
-
-    it.each([[5], [null], [{}], [['a']], [true]])('becomes an empty string for non-string %j', (value) => {
-      expect(letter(value)).toBe('');
-    });
-
-    it('removes invisible characters and trims', () => {
-      expect(letter('  OP\u200BEN\u202E \n')).toBe('OPEN');
-    });
-
-    it('caps at 24 characters (the server limit)', () => {
-      expect(letter('a'.repeat(25))).toBe('a'.repeat(24));
-      expect(letter('a'.repeat(24))).toBe('a'.repeat(24));
-    });
-
-    it('never splits a character when capping', () => {
-      // U+20000 is a CJK letter outside the basic plane (two UTF-16 units) that NFKC leaves alone.
-      expect(letter('a'.repeat(23) + '\u{20000}' + 'b')).toBe('a'.repeat(23) + '\u{20000}');
-    });
-
-    it('does not make the brief fail when lettering is bad', () => {
-      expect(readBrief({ ...brief, lettering: 5 })).not.toBeNull();
-    });
   });
 });
 

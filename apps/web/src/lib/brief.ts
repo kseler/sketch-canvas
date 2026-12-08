@@ -2,8 +2,7 @@
 // browser inside the room's job record (lib/jobs.ts), which any peer could in principle have
 // written, so it is read defensively like everything from the shared document.
 
-// `lettering`: words the picture will show, or '' for none.
-export type Brief = { subject: string; style: string; mood: string; palette: string[]; composition: string; lettering: string };
+export type Brief = { subject: string; style: string; mood: string; palette: string[]; composition: string };
 
 export const asRecord = (v: unknown): Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -42,9 +41,6 @@ export function readBrief(value: unknown): Brief | null {
   const composition = cleanText(b.composition);
   const palette = Array.isArray(b.palette) ? b.palette.filter((c): c is string => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c)).slice(0, 6) : [];
   if (!subject || !style || !mood || !composition) return null;
-  // Optional: missing or empty means no words. Capped at the server's limit (BRIEF_LIMITS.lettering,
-  // 24 characters); the server drops longer lettering, this only guards the display.
-  const lettering = capChars(cleanText(b.lettering) ?? '', 24);
-  return { subject, style, mood, palette, composition, lettering };
+  return { subject, style, mood, palette, composition };
 }
 

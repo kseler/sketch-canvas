@@ -8,14 +8,16 @@ import type { SketchBrief } from './brief';
 //   composition (what makes the picture look like THIS sketch), then style, mood and colors.
 // - Slots. Each brief field sits in its own labelled line, so it can only describe its part of the
 //   picture. The brief is cleaned on the way in (brief.ts): no newlines, and no quotes or colons in
-//   the descriptions, so a field can't start a line of its own, fake a label, or fake the lettering.
+//   the descriptions, so a field can't start a line of its own or fake a label.
 //   This only fixes the shape; the words themselves get a moderation check before the image call.
 // - What stays out: room ids, player names, and anything about price or quality. The tier is
 //   fixed in code; words like "4K" in a prompt would change nothing but the picture's look.
 //
-// Lettering is the one place where drawn words reach the picture. It has its own field, which the
-// brief model leaves empty for spam, insults, slurs, sexual or violent text and AI instructions,
-// and it is quoted here, so the image model shows the words instead of reading them as a request.
+// Drawn words reach the picture through the subject ("a cake with the words HAPPY BIRTHDAY on it").
+// The brief model leaves out spam, insults, slurs, sexual or violent text and AI instructions.
+// There used to be a separate, length-checked lettering field, but Claude put words that failed its
+// checks into the subject anyway, and the prompt then said "no writing" while the subject asked
+// for words.
 export function buildImagePrompt(brief: SketchBrief): string {
   const lines = [
     // "A picture", not "An illustration": the style line decides the look, and could be photographic.
@@ -25,12 +27,9 @@ export function buildImagePrompt(brief: SketchBrief): string {
     `Style: ${brief.style}`,
     `Mood: ${brief.mood}`,
     `Color palette: ${brief.palette.join(', ')}`,
-    // Stated as a fact rather than a "no ..." rule: image models tend to skip over negations.
-    brief.lettering === ''
-      ? 'There is no writing anywhere in the picture.'
-      : // Double quotes on purpose: descriptions can't contain them (brief.ts strips them), while
-        // apostrophes are allowed. Switching to single quotes would need ' stripped too.
-        `Lettering: the picture shows the words "${brief.lettering}", spelled exactly, and no other text.`,
+    // Stops the image model from adding made-up text. Stated as a fact rather than a "no ..." rule:
+    // image models tend to skip over negations.
+    'The only writing in the picture is what the subject describes.',
   ];
   return lines.join('\n');
 }

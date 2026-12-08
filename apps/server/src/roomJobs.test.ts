@@ -3,7 +3,7 @@ import * as Y from 'yjs';
 import type { SketchBrief } from './brief';
 import { createRoomJobs, guardJob, JOB_KEY, JOB_MAP, type JobRecord } from './roomJobs';
 
-const BRIEF: SketchBrief = { subject: 'a cat', style: 'flat', mood: 'calm', palette: ['#000000'], composition: 'centered', lettering: '' };
+const BRIEF: SketchBrief = { subject: 'a cat', style: 'flat', mood: 'calm', palette: ['#000000'], composition: 'centered' };
 const T0 = new Date('2026-11-25T10:00:00.000Z');
 const T1 = new Date('2026-11-25T10:00:09.000Z');
 

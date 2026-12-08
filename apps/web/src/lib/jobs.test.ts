@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { budgetUsedPercent, isActive, JOB_KEY, JOB_MAP, jobMeter, jobText, readJob, readMeter, rememberJob, SEEN_JOBS_MAX, type Job } from './jobs';
 
-const brief = { subject: 'a cat', style: 'flat', mood: 'calm', palette: ['#000000'], composition: 'centered', lettering: '' };
+const brief = { subject: 'a cat', style: 'flat', mood: 'calm', palette: ['#000000'], composition: 'centered' };
 const base = { kind: 'job', id: 'job-1', startedAt: '2026-11-25T10:00:00.000Z' };
 
 describe('readJob', () => {

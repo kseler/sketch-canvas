@@ -7,7 +7,7 @@ import { ContentFlaggedError, ModerationUnavailableError } from './moderation';
 import { createMakePicture, PictureStorageError } from './picture';
 import type { RoomImages } from './roomImages';
 
-const BRIEF: SketchBrief = { subject: 'a cat on a hill', style: 'watercolor', mood: 'calm', palette: ['#3a7bd5'], composition: 'cat centered', lettering: '' };
+const BRIEF: SketchBrief = { subject: 'a cat on a hill', style: 'watercolor', mood: 'calm', palette: ['#3a7bd5'], composition: 'cat centered' };
 const AREA = { x: 0, y: 0, w: 800, h: 600 };
 const PNG = new Uint8Array([1, 2, 3]);
 const NOW = new Date('2026-11-24T12:00:00.000Z');
