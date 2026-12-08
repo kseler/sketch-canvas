@@ -228,6 +228,14 @@ describe('limits', () => {
     expect(await accepted(await open(p, name, { Origin: 'http://ok.test' }))).toBe(true);
   });
 
+  it('closes a connection to an expired room with "room expired", makes no document for it, and still serves other rooms', async () => {
+    const gone = room();
+    const p = await start({ isExpired: (id) => id === gone });
+    expect(await closeCode(await open(p, gone))).toBe(CLOSE.expired.code);
+    expect(docs.has(gone)).toBe(false);
+    expect(await accepted(await open(p, room()))).toBe(true);
+  });
+
   it('closes a connection past the people limit with "room full", and lets one in when someone leaves', async () => {
     const p = await start({ limits: { perRoom: 2 } });
     const name = room();

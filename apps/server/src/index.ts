@@ -2,7 +2,8 @@ import type { IncomingMessage, Server } from 'node:http';
 import { loadEnvFile } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { getYDoc } from 'y-websocket/bin/utils';
+import type { WebSocket } from 'ws';
+import { docs, getYDoc } from 'y-websocket/bin/utils';
 import { createApp } from './app';
 import { clientIpOf, readClientIpHeader } from './clientIp';
 import { readAllowedOrigins, readBudgetLimits } from './config';
@@ -13,9 +14,11 @@ import { createImageStore } from './imageStore';
 import { addToJobCost } from './jobCost';
 import { MODERATION_MODEL } from './moderation';
 import { createMakePicture, type MakePicture } from './picture';
+import type { ResultCache } from './resultCache';
+import { createRoomCleanUp, createRoomExpiry, SWEEP_EVERY_MS } from './roomExpiry';
 import { createRoomImages } from './roomImages';
 import { createRoomJobs } from './roomJobs';
-import { attachYjsSync, isRoomOpen } from './sync';
+import { attachYjsSync, CLOSE, closeWith, isRoomOpen } from './sync';
 import { createTracing, NO_TRACING, readTracingConfig } from './tracing';
 
 // Keys and budget settings live in .env at the repo root (see .env.example). Node reads it
@@ -124,12 +127,24 @@ const ipHeader = readClientIpHeader(process.env);
 // address's limits (10 connections, 20 pictures an hour).
 if (process.env.FLY_APP_NAME && !ipHeader) console.warn('CLIENT_IP_HEADER is not set on Fly: set it to fly-client-ip.');
 const allowedOrigins = readAllowedOrigins(process.env);
+// The result cache (resultCache.ts), made here so an expired room's entries can be dropped.
+const cache: ResultCache = new Map();
+// Rooms idle for an hour are closed and deleted (roomExpiry.ts).
+const expiry = createRoomExpiry({
+  docs,
+  // y-websocket's connections are the ws sockets sync.ts handed it.
+  close: (conn) => closeWith(conn as WebSocket, CLOSE.expired),
+  cleanUp: createRoomCleanUp({ roomImages, images, cache }),
+  knownRooms: () => roomImages.rooms(),
+});
+setInterval(() => expiry.sweep(), SWEEP_EVERY_MS).unref();
 const app = createApp({
   allowedOrigins,
   jobs,
   describeSketch,
   makePicture,
   latestPictureId: (roomId) => roomImages.latestId(roomId),
+  cache,
   images,
   isRoomOpen,
   traceJob: tracing.job,
@@ -146,7 +161,11 @@ attachYjsSync(
     roomImages.open(roomId);
     jobs.open(roomId);
   },
-  { allowedOrigins, clientIp: (req) => clientIpOf(ipHeader, req.headers, req.socket.remoteAddress) },
+  {
+    allowedOrigins,
+    clientIp: (req) => clientIpOf(ipHeader, req.headers, req.socket.remoteAddress),
+    isExpired: (roomId) => expiry.isExpired(roomId),
+  },
 );
 
 console.log(`server listening on http://localhost:${PORT}`);
