@@ -2,6 +2,7 @@ import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
 import { JOB_MAP } from '../lib/jobs';
 import type { Stroke } from '../types';
+import { closeReason, type RoomClosed } from './closeReason';
 
 // Awareness: short-lived per-person state (name, cursor, stroke in progress). Unlike the document,
 // it has no history and disappears when the person leaves.
@@ -16,6 +17,10 @@ export type Room = {
   // The room's generation job, written by the server. Unknown until checked (see lib/jobs.ts).
   job: Y.Map<unknown>;
   awareness: Awareness;
+  // Set when the server closed the room for good (full, too much data...): the tab stops
+  // reconnecting. `subscribeClosed` is for useSyncExternalStore.
+  closed: () => RoomClosed | null;
+  subscribeClosed: (listener: () => void) => () => void;
   destroy: () => void;
 };
 
@@ -29,20 +34,24 @@ export function joinRoom(name: string): Room {
   const images = doc.getArray<unknown>('images');
   const job = doc.getMap<unknown>(JOB_MAP);
 
-  // y-websocket does not announce leaving when a browser page closes, so others would keep seeing
-  // us for up to 30s (the awareness timeout). Clearing our state on pagehide tells them right away.
-  // If the page comes back from the back/forward cache, re-announce the state we had.
-  let beforeLeaving: ReturnType<typeof provider.awareness.getLocalState> = null;
-  const leave = () => {
-    beforeLeaving = provider.awareness.getLocalState();
-    provider.awareness.setLocalState(null);
-  };
-  const comeBack = (e: PageTransitionEvent) => {
-    if (e.persisted && beforeLeaving) provider.awareness.setLocalState(beforeLeaving);
-  };
-  window.addEventListener('pagehide', leave);
-  window.addEventListener('pageshow', comeBack);
+  // The server closed us with one of its own codes: stop reconnecting (it would refuse again) and
+  // tell the screen why.
+  let closed: RoomClosed | null = null;
+  const listeners = new Set<() => void>();
+  provider.on('connection-close', (event) => {
+    const reason = closeReason(event?.code);
+    if (!reason || closed) return;
+    closed = reason;
+    provider.shouldConnect = false;
+    // Also stops syncing with this browser's other tabs (y-websocket's BroadcastChannel). After this
+    // close has finished.
+    queueMicrotask(() => provider.disconnect());
+    listeners.forEach((listener) => listener());
+  });
 
+  // No leave handler: when the page closes, the server removes our presence as soon as the socket
+  // closes. (Closing one of several tabs of the room in one browser can leave that tab visible
+  // until the 30s awareness timeout; accepted.)
   return {
     name,
     doc,
@@ -50,9 +59,12 @@ export function joinRoom(name: string): Room {
     images,
     job,
     awareness: provider.awareness,
+    closed: () => closed,
+    subscribeClosed: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     destroy: () => {
-      window.removeEventListener('pagehide', leave);
-      window.removeEventListener('pageshow', comeBack);
       provider.destroy();
       doc.destroy();
     },

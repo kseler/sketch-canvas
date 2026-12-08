@@ -1,9 +1,10 @@
-import type { Server } from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
 import { loadEnvFile } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
 import { getYDoc } from 'y-websocket/bin/utils';
 import { createApp } from './app';
+import { clientIpOf, readClientIpHeader } from './clientIp';
 import { readAllowedOrigins, readBudgetLimits } from './config';
 import { createCostTracker } from './cost';
 import { BRIEF_MODEL, createDescribeSketchForKey } from './describeSketch';
@@ -116,8 +117,15 @@ if (imageKey) {
   console.warn('IMAGE_API_KEY is not set: Generate stops after the brief.');
 }
 
+// Client addresses for the per-address limits: from the proxy's header when CLIENT_IP_HEADER says
+// we're behind one (fly-client-ip on Fly.io), otherwise the socket's own address.
+const ipHeader = readClientIpHeader(process.env);
+// On Fly every request comes from Fly's proxy: without the header, the whole site would share one
+// address's limits (10 connections, 20 pictures an hour).
+if (process.env.FLY_APP_NAME && !ipHeader) console.warn('CLIENT_IP_HEADER is not set on Fly: set it to fly-client-ip.');
+const allowedOrigins = readAllowedOrigins(process.env);
 const app = createApp({
-  allowedOrigins: readAllowedOrigins(process.env),
+  allowedOrigins,
   jobs,
   describeSketch,
   makePicture,
@@ -126,12 +134,19 @@ const app = createApp({
   isRoomOpen,
   traceJob: tracing.job,
   roomSpend: (roomId) => ({ spentUsd: costs.spentUsd(roomId), budgetUsd: limits.roomDailyUsd }),
+  // @hono/node-server puts Node's request in c.env.incoming.
+  clientIp: (c) =>
+    clientIpOf(ipHeader, Object.fromEntries(c.req.raw.headers), (c.env as { incoming?: IncomingMessage } | undefined)?.incoming?.socket.remoteAddress),
 });
 const server = serve({ fetch: app.fetch, port: PORT }) as Server;
 
-attachYjsSync(server, (roomId) => {
-  roomImages.open(roomId);
-  jobs.open(roomId);
-});
+attachYjsSync(
+  server,
+  (roomId) => {
+    roomImages.open(roomId);
+    jobs.open(roomId);
+  },
+  { allowedOrigins, clientIp: (req) => clientIpOf(ipHeader, req.headers, req.socket.remoteAddress) },
+);
 
 console.log(`server listening on http://localhost:${PORT}`);

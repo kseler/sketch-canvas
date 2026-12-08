@@ -7,9 +7,16 @@ import { isHexColor } from './color';
 export type LiveStroke = Omit<Stroke, 'id'>;
 
 // Awareness resends the whole live stroke ~20 times a second, so a long stroke costs a lot of
-// bandwidth. Above this size only the newest part is sent (see liveTail); the finished stroke still
-// goes to the document in full on pen-up.
-export const LIVE_MAX_COORDS = 20_000;
+// bandwidth. Above this size only the newest part is sent (see liveTail; about 1,000 points, several
+// seconds of drawing); the finished stroke still goes to the document in full on pen-up. Kept well
+// under the server's presence limits (apps/server/src/sync.ts: 64 KiB a message).
+export const LIVE_MAX_COORDS = 2_000;
+
+// The longest finished stroke: the canvas stops adding points past it, and longer ones from
+// other clients are skipped, so one hostile stroke can't freeze every tab (or the sketch export).
+export const MAX_STROKE_COORDS = 20_000;
+// Strokes drawn at most: the newest ones, if a room ever holds more.
+export const MAX_STROKES = 5_000;
 
 const MAX_WIDTH = 200;
 
@@ -26,6 +33,8 @@ function hasStrokeShape(s: Record<string, unknown>): boolean {
     s.width > 0 &&
     s.width <= MAX_WIDTH &&
     Array.isArray(s.points) &&
+    // Length first, so a huge array is refused before every number in it is checked.
+    s.points.length <= MAX_STROKE_COORDS &&
     s.points.every(isFiniteNumber)
   );
 }
@@ -44,7 +53,7 @@ export function isStroke(value: unknown): value is Stroke {
 // (Typed Y.Array<Stroke> like the room's array, but its items are still checked: it holds whatever
 // any client pushed.)
 export function readStrokes(strokes: Y.Array<Stroke>): Stroke[] {
-  return strokes.toArray().filter(isStroke);
+  return strokes.toArray().filter(isStroke).slice(-MAX_STROKES);
 }
 
 export function isLiveStroke(value: unknown): value is LiveStroke {

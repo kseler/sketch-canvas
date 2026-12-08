@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import type { Stroke } from '../types';
-import { isLiveStroke, isStroke, LIVE_MAX_COORDS, liveTail, readStrokes } from './strokes';
+import { isLiveStroke, isStroke, LIVE_MAX_COORDS, liveTail, MAX_STROKE_COORDS, MAX_STROKES, readStrokes } from './strokes';
 
 // A valid stroke; each test breaks exactly one thing, so a failure points at one rule.
 const valid = { kind: 'stroke', id: 'a1', tool: 'pen', color: '#111111', width: 4, points: [0, 0, 10, 10] };
@@ -111,5 +111,25 @@ describe('readStrokes', () => {
     const image = { kind: 'image', id: 'i', url: '/u.png', x: 0, y: 0, w: 1, h: 1 };
     const noId = { ...valid, id: undefined };
     expect(readStrokes(arrayOf(hostile, valid, image, noId, 'text', 5, null))).toEqual([valid]);
+  });
+});
+
+describe('stroke caps', () => {
+  it('skips a finished stroke longer than MAX_STROKE_COORDS, and checks the length before the numbers', () => {
+    expect(isStroke({ ...valid, points: new Array(MAX_STROKE_COORDS).fill(1) })).toBe(true);
+    expect(isStroke({ ...valid, points: new Array(MAX_STROKE_COORDS + 2).fill(1) })).toBe(false);
+    const huge = new Array(5_000_000).fill(1);
+    const start = performance.now();
+    expect(isStroke({ ...valid, points: huge })).toBe(false);
+    expect(performance.now() - start).toBeLessThan(20);
+  });
+
+  it('draws only the newest MAX_STROKES strokes', () => {
+    const doc = new Y.Doc();
+    const arr = doc.getArray<Stroke>('strokes');
+    arr.push(Array.from({ length: MAX_STROKES + 3 }, (_, i) => ({ ...valid, id: `s${i}` }) as Stroke));
+    const read = readStrokes(arr);
+    expect(read).toHaveLength(MAX_STROKES);
+    expect(read[0]?.id).toBe('s3');
   });
 });

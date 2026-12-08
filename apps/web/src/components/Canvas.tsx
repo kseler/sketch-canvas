@@ -6,7 +6,7 @@ import { useElementSize } from '../hooks/useElementSize';
 import { useLivePresence } from '../hooks/useLivePresence';
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from '../lib/canvasSize';
 import { appendIfFar, minDistanceFor, withFinalPoint, type Point } from '../lib/points';
-import { liveTail, readStrokes } from '../lib/strokes';
+import { liveTail, MAX_STROKE_COORDS, readStrokes } from '../lib/strokes';
 import type { Awareness } from '../sync/room';
 import type { Stroke, Tool } from '../types';
 import styles from './Canvas.module.css';
@@ -71,6 +71,7 @@ export function Canvas({ strokes, awareness, tool, color, width }: Props) {
     live.setCursor(p);
     const points = currentRef.current;
     if (!points) return; // just hovering
+    if (points.length >= MAX_STROKE_COORDS) return; // longest stroke reached (lib/strokes.ts)
     lastRaw.current = p;
     const next = appendIfFar(points, p, minDistanceFor(e.target.getStage()?.scaleX() ?? 1));
     if (next !== points) updateCurrent(next);
