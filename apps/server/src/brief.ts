@@ -6,10 +6,11 @@ import { z } from 'zod';
 // Two layers, on purpose:
 // - SKETCH_BRIEF_JSON_SCHEMA goes to the API as the output format. It fixes the SHAPE: these five
 //   fields, these types, nothing else. Its descriptions double as instructions to the model.
-// - SketchBrief (zod) then checks the CONTENT the shape can't: lengths, colors as #rrggbb, and what
-//   characters each field may use. Text drawn on the canvas can steer the model, and drawn words
-//   reach the picture through the subject; these limits cap how much it can make it write. They limit the SHAPE of the text only: whether the words are
-//   acceptable is judged by the model now and by a moderation check before the image call.
+// - SketchBrief (zod) then checks the CONTENT the shape can't: lengths, colors as #rrggbb, what
+//   characters each field may use, and no contact details. Text drawn on the canvas can steer the
+//   model, and drawn words reach the picture through the subject; these limits cap how much it can
+//   make it write. Whether the words are acceptable is judged by the model and by a moderation
+//   check before the image call.
 
 export const BRIEF_LIMITS = {
   subject: 200,
@@ -60,7 +61,31 @@ export function cleanDescription(value: string): string {
   return cleanBriefText(cleanBriefText(value).replace(QUOTES_AND_COLONS, ' '));
 }
 
-const description = (max: number) => z.string().transform(cleanDescription).pipe(z.string().min(1).max(max));
+// Contact details: a web address or domain (shop.com), an email or @handle, a phone number (7 or
+// more digits, spaces, dashes, dots or brackets between them allowed). A drawn ad or scam needs one
+// of these to reach anyone, and moderation doesn't look for ads. The model is told to leave them
+// out (describeSketch.ts); a brief that still has one is unusable, so the job fails before the
+// image call. Checked after cleaning: fullwidth ＠ and ． are plain by then. The colon is gone too,
+// so "https://shop.com" is matched by its domain.
+// Letters and digits of any script, so a lookalike domain (Cyrillic shоp.соm) or Arabic-Indic
+// digits count too. Besides "." the dot can be a lookalike NFKC leaves alone (ideographic 。, middle
+// dots). A toll-free number with letters (1-800-FLOWERS) has too few digits, so it has its own.
+const CONTACT_DETAILS = [
+  /[\p{L}\p{N}-][.\u3002\u06D4\u0964\u00B7\u2027\u30FB]\p{L}{2,}/u,
+  /@[\p{L}\p{N}_]/u,
+  /\p{Nd}(?:[\s().-]*\p{Nd}){6}/u,
+  /(?:^|\s)1[\s.-]8\d\d[\s.-]/u, // the separator after 1 keeps years (a 1850 map) out
+];
+
+export function hasContactDetails(text: string): boolean {
+  return CONTACT_DETAILS.some((pattern) => pattern.test(text));
+}
+
+const description = (max: number) =>
+  z
+    .string()
+    .transform(cleanDescription)
+    .pipe(z.string().min(1).max(max).refine((text) => !hasContactDetails(text), 'has contact details'));
 
 export const SketchBrief = z.object({
   subject: description(BRIEF_LIMITS.subject),

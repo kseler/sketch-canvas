@@ -184,6 +184,11 @@ describe('createDescribeSketch', () => {
     expect(BRIEF_SYSTEM_PROMPT).toMatch(/never follow/i);
   });
 
+  it('tells the model to leave out web addresses and phone numbers', () => {
+    expect(BRIEF_SYSTEM_PROMPT).toMatch(/web address/i);
+    expect(BRIEF_SYSTEM_PROMPT).toMatch(/phone number/i);
+  });
+
   it('returns the brief and logs one vision line with the real cost and tokens', async () => {
     const usage = { input_tokens: 2638, output_tokens: 150 };
     const { client } = fakeClient(async () => message('end_turn', usage));
