@@ -140,9 +140,13 @@ const app = createApp({
 });
 const server = serve({ fetch: app.fetch, port: PORT }) as Server;
 
-attachYjsSync(server, (roomId) => {
-  roomImages.open(roomId);
-  jobs.open(roomId);
-});
+attachYjsSync(
+  server,
+  (roomId) => {
+    roomImages.open(roomId);
+    jobs.open(roomId);
+  },
+  { allowedOrigins, clientIp: (req) => clientIpOf(ipHeader, req.headers, req.socket.remoteAddress) },
+);
 
 console.log(`server listening on http://localhost:${PORT}`);

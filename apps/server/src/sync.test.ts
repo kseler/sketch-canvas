@@ -1,9 +1,10 @@
 import { createServer, type Server } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, type WebSocketServer } from 'ws';
 import { docs } from 'y-websocket/bin/utils';
-import { attachYjsSync } from './sync';
+import * as Y from 'yjs';
+import { attachYjsSync, CLOSE, type SyncOptions } from './sync';
 
 // FIN + RSV1 text frame, masked, length 0. RSV1 is invalid without negotiated compression.
 const BAD_FRAME = Buffer.from([0xc1, 0x80, 1, 2, 3, 4]);
@@ -153,5 +154,400 @@ describe('attachYjsSync', () => {
     await sendBadFrame('testroom01');
 
     expect(good.readyState).toBe(WebSocket.OPEN);
+  });
+});
+
+describe('limits', () => {
+  // A server of its own per test, with the limits under test. Rooms get unique names: y-websocket
+  // keeps every room in one module-wide map for the whole test run.
+  let n = 0;
+  const room = () => `limits-${Date.now()}-${++n}`;
+  const servers: Array<{ http: Server; wss: WebSocketServer }> = [];
+  afterEach(async () => {
+    for (const s of servers.splice(0)) {
+      s.wss.clients.forEach((c) => c.terminate());
+      await new Promise<void>((resolve) => s.wss.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        s.http.close(() => resolve());
+        s.http.closeAllConnections();
+      });
+    }
+  });
+
+  async function start(options: SyncOptions): Promise<number> {
+    const http = createServer();
+    const local = attachYjsSync(http, () => {}, options);
+    servers.push({ http, wss: local });
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+    return (http.address() as AddressInfo).port;
+  }
+  // Whether the server really took each connection: it sends its first sync message only then. A
+  // refused one is open for a moment and then closed, with no message. Listened for from the start,
+  // so a message arriving with the open isn't missed.
+  const acceptedBy = new Map<WebSocket, Promise<boolean>>();
+  const accepted = (ws: WebSocket) => acceptedBy.get(ws)!; // set in open() for every socket
+  function open(p: number, name: string, headers: Record<string, string> = {}): Promise<WebSocket> {
+    const ws = new WebSocket(`ws://127.0.0.1:${p}/${name}`, { headers });
+    clients.push(ws);
+    acceptedBy.set(
+      ws,
+      new Promise<boolean>((resolve) => {
+        ws.once('message', () => resolve(true));
+        ws.once('close', () => resolve(false));
+        ws.once('error', () => resolve(false));
+      }),
+    );
+    return new Promise((resolve, reject) => {
+      ws.once('open', () => resolve(ws));
+      ws.once('error', reject);
+    });
+  }
+  const closeCode = (ws: WebSocket) => new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)));
+
+
+  // y-websocket messages, built by hand: [type, ...]. Sync step 1 with an empty state vector.
+  const SYNC_STEP_1 = Buffer.from([0, 0, 1, 0]);
+  function updateMessage(): Buffer {
+    const doc = new Y.Doc();
+    doc.getArray('strokes').push([{ kind: 'stroke', id: 'x' }]);
+    const update = Y.encodeStateAsUpdate(doc);
+    return Buffer.from([0, 2, update.length, ...update]); // sync, update, length (< 128), bytes
+  }
+  // An awareness update claiming `count` client ids (each: id, clock 1, state "{}").
+  function awarenessMessage(count: number): Buffer {
+    const update = [count, ...Array.from({ length: count }, (_, i) => [i + 1, 1, 2, 0x7b, 0x7d]).flat()];
+    return Buffer.from([1, update.length, ...update]);
+  }
+
+  it('refuses a page from another origin, or none, with 403 before any room is made', async () => {
+    const p = await start({ allowedOrigins: ['http://ok.test'] });
+    const name = room();
+    await expect(open(p, name, { Origin: 'http://evil.test' })).rejects.toThrow(/403/);
+    await expect(open(p, name)).rejects.toThrow(/403/);
+    expect(docs.has(name)).toBe(false);
+    expect(await accepted(await open(p, name, { Origin: 'http://ok.test' }))).toBe(true);
+  });
+
+  it('closes a connection past the people limit with "room full", and lets one in when someone leaves', async () => {
+    const p = await start({ limits: { perRoom: 2 } });
+    const name = room();
+    const first = await open(p, name);
+    await open(p, name);
+    const third = await open(p, name);
+    expect(await closeCode(third)).toBe(CLOSE.roomFull.code);
+    first.close();
+    await closeCode(first);
+    await vi.waitFor(() => expect(docs.get(name)?.conns.size).toBe(1));
+    expect(await accepted(await open(p, name))).toBe(true);
+  });
+
+  it('closes a connection past the per-address limit, over all rooms', async () => {
+    const p = await start({ limits: { perIp: 2 }, clientIp: () => '1.2.3.4' });
+    await open(p, room());
+    await open(p, room());
+    expect(await closeCode(await open(p, room()))).toBe(CLOSE.tooManyFromIp.code);
+  });
+
+  it('refuses a new room when the server holds the most rooms, but not an existing one', async () => {
+    const existing = room();
+    const p = await start({ limits: { maxRooms: docs.size + 1 } });
+    await open(p, existing);
+    expect(await closeCode(await open(p, room()))).toBe(CLOSE.serverFull.code);
+    expect(await accepted(await open(p, existing))).toBe(true);
+  });
+
+  it('closes a connection that sends more messages than drawing needs', async () => {
+    const p = await start({ limits: { maxMessagesPerWindow: 3 } });
+    const ws = await open(p, room());
+    const closed = closeCode(ws);
+    for (let i = 0; i < 4; i += 1) ws.send(SYNC_STEP_1);
+    expect(await closed).toBe(CLOSE.tooMuch.code);
+  });
+
+  it('closes a connection that writes too much drawing in the window', async () => {
+    const p = await start({ limits: { maxDocBytesPerWindow: updateMessage().length } });
+    const ws = await open(p, room());
+    const closed = closeCode(ws);
+    ws.send(updateMessage()); // the first write is free (a reconnecting tab's whole drawing)
+    ws.send(updateMessage());
+    ws.send(updateMessage());
+    expect(await closed).toBe(CLOSE.tooMuch.code);
+  });
+
+  it("closes only the connection that writes past the room's size limit; the others stay", async () => {
+    const p = await start({ limits: { maxRoomDocBytes: 10, measureEveryMs: 0 } });
+    const name = room();
+    const innocent = await open(p, name);
+    const writer = await open(p, name);
+    const closed = closeCode(writer);
+    writer.send(updateMessage());
+    expect(await closed).toBe(CLOSE.tooMuch.code);
+    innocent.send(awarenessMessage(1)); // presence still works for the others
+    innocent.send(SYNC_STEP_1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(innocent.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('keeps a joiner and a deleter connected in a room that is already over its size limit', async () => {
+    // One stroke's update is about 40 bytes: one fits, two don't.
+    const p = await start({ limits: { maxRoomDocBytes: 60, measureEveryMs: 0 } });
+    const name = room();
+    // A writes one stroke (fits), then a second (over the limit): A is closed.
+    const a = await open(p, name);
+    const closedA = closeCode(a);
+    a.send(updateMessage());
+    a.send(updateMessage());
+    expect(await closedA).toBe(CLOSE.tooMuch.code);
+    const server = docs.get(name)!;
+    expect(server.getArray('strokes').length).toBe(2);
+
+    // B joins: asks what the room has and sends an empty diff back, like y-websocket does.
+    const b = await open(p, name);
+    const empty = Y.encodeStateAsUpdate(new Y.Doc());
+    b.send(SYNC_STEP_1);
+    b.send(Buffer.from([0, 1, empty.length, ...empty]));
+    // Then deletes a stroke, which makes the room smaller.
+    const local = new Y.Doc();
+    Y.applyUpdate(local, Y.encodeStateAsUpdate(server));
+    const before = Y.encodeStateVector(local);
+    local.getArray('strokes').delete(0, 1);
+    const del = Y.encodeStateAsUpdate(local, before);
+    b.send(Buffer.from([0, 2, del.length, ...del]));
+    await vi.waitFor(() => expect(server.getArray('strokes').length).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(b.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("refuses too many presence ids before applying them: the room's others never see them", async () => {
+    const p = await start({});
+    const name = room();
+    const peer = await open(p, name);
+    await accepted(peer);
+    const seen: number[] = [];
+    peer.on('message', (data: Buffer) => seen.push(data[0]!));
+    const bad = await open(p, name);
+    const closed = closeCode(bad);
+    bad.send(awarenessMessage(5));
+    expect(await closed).toBe(CLOSE.tooMuch.code);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(seen.filter((type) => type === 1)).toEqual([]);
+  });
+
+  it("lets a connection's first write through whatever its size (a reconnecting tab's whole drawing)", async () => {
+    const p = await start({ limits: { maxDocBytesPerWindow: 10 } });
+    const ws = await open(p, room());
+    ws.send(updateMessage());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('closes a connection that sends too many bytes of the other known types', async () => {
+    const p = await start({ limits: { maxOtherBytesPerWindow: 100 } });
+    const ws = await open(p, room());
+    const closed = closeCode(ws);
+    for (let i = 0; i < 3; i += 1) ws.send(Buffer.concat([Buffer.from([2]), Buffer.alloc(50)]));
+    expect(await closed).toBe(CLOSE.tooMuch.code);
+  });
+
+  it('refuses a big write that would take the room past its limit before it lands', async () => {
+    const p = await start({ limits: { maxRoomDocBytes: 6 * 1024 } });
+    const name = room();
+    const peer = await open(p, name);
+    await accepted(peer);
+    const seen: number[] = [];
+    peer.on('message', (data: Buffer) => seen.push(data[0]!));
+    const big = new Y.Doc();
+    big.getArray('strokes').push(['x'.repeat(8 * 1024)]);
+    const update = Y.encodeStateAsUpdate(big);
+    // lib0 length prefix for a number up to 16383: two bytes.
+    const message = Buffer.from([0, 2, (update.length & 0x7f) | 0x80, update.length >> 7, ...update]);
+    const writer = await open(p, name);
+    const closed = closeCode(writer);
+    writer.send(message);
+    expect(await closed).toBe(CLOSE.tooMuch.code);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(docs.get(name)!.getArray('strokes').length).toBe(0);
+    expect(seen).toEqual([]); // nothing was passed on to the peer
+  });
+
+  it('measures a room that is over its limit at most once per interval', async () => {
+    const p = await start({ limits: { maxRoomDocBytes: 60, measureEveryMs: 60_000, measureAfterBytes: 1_000_000 } });
+    const name = room();
+    const a = await open(p, name);
+    a.send(updateMessage());
+    a.send(updateMessage()); // now over the limit, but not measured again yet: no close
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(docs.get(name)!.getArray('strokes').length).toBe(2);
+    expect(a.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('refuses a message of an unknown type, or a type byte lib0 would read as more than one byte', async () => {
+    const p = await start({});
+    for (const bad of [Buffer.from([7, 0]), Buffer.from([0x81, 0x00, 3, 1, 1, 1]), Buffer.from([0, 9, 0])]) {
+      const ws = await open(p, room());
+      const closed = closeCode(ws);
+      ws.send(bad);
+      expect(await closed).toBe(CLOSE.tooMuch.code);
+    }
+  });
+
+  // A sync update message for any update size (lib0 variable-length length prefix).
+  function syncUpdate(update: Uint8Array): Buffer {
+    const length: number[] = [];
+    let n = update.length;
+    while (n > 0x7f) {
+      length.push((n & 0x7f) | 0x80);
+      n = Math.floor(n / 128);
+    }
+    length.push(n);
+    return Buffer.from([0, 2, ...length, ...update]);
+  }
+
+  it('refuses an update that depends on changes the server never saw, and keeps none of it', async () => {
+    const p = await start({});
+    const name = room();
+    const ws = await open(p, name);
+    await accepted(ws);
+    const local = new Y.Doc();
+    local.getArray('strokes').push(['first']);
+    const after = Y.encodeStateVector(local);
+    local.getArray('strokes').push(['second '.repeat(100)]);
+    const gap = Y.encodeStateAsUpdate(local, after); // the second change only
+    const closed = closeCode(ws);
+    ws.send(syncUpdate(gap));
+    expect(await closed).toBe(CLOSE.tooMuch.code);
+    const server = docs.get(name)!;
+    expect(server.store.pendingStructs).toBeNull();
+    expect(Y.encodeStateAsUpdate(server).length).toBeLessThan(10);
+  });
+
+  it("lets an honest long stroke in when the room's estimate is high only because of deleted strokes", async () => {
+    const p = await start({ limits: { maxRoomDocBytes: 20_000, measureEveryMs: 0 } });
+    const name = room();
+    const ws = await open(p, name);
+    await accepted(ws);
+    const local = new Y.Doc();
+    const strokes = local.getArray<string>('strokes');
+    const send = (change: () => void) => {
+      const before = Y.encodeStateVector(local);
+      change();
+      ws.send(syncUpdate(Y.encodeStateAsUpdate(local, before)));
+    };
+    send(() => strokes.push(['a'.repeat(15_000)]));
+    send(() => strokes.delete(0, 1));
+    send(() => strokes.push(['b'.repeat(15_000)]));
+    await vi.waitFor(() => expect(docs.get(name)!.getArray('strokes').toArray()).toEqual(['b'.repeat(15_000)]));
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('closes a connection that keeps asking for the whole room', async () => {
+    const p = await start({ limits: { maxSyncRequestsPerWindow: 3 } });
+    const ws = await open(p, room());
+    const closed = closeCode(ws);
+    for (let i = 0; i < 5; i += 1) ws.send(SYNC_STEP_1);
+    expect(await closed).toBe(CLOSE.tooMuch.code);
+  });
+
+  it('refuses all but tiny writes in a room measured over its limit', async () => {
+    const p = await start({ limits: { maxRoomDocBytes: 60, measureEveryMs: 0 } });
+    const name = room();
+    const a = await open(p, name);
+    const closedA = closeCode(a);
+    a.send(updateMessage());
+    a.send(updateMessage()); // over the limit now: A is closed, the room is marked over
+    expect(await closedA).toBe(CLOSE.tooMuch.code);
+    const b = await open(p, name);
+    const closedB = closeCode(b);
+    const local = new Y.Doc();
+    local.getArray('strokes').push(['y'.repeat(300)]);
+    b.send(syncUpdate(Y.encodeStateAsUpdate(local)));
+    expect(await closedB).toBe(CLOSE.tooMuch.code);
+    expect(docs.get(name)!.getArray('strokes').length).toBe(2);
+  });
+
+  it('takes normal strokes again once deletes bring an over-limit room back under', async () => {
+    // Measured after 100 bytes of writes or 200 ms: a small delete within 200 ms isn't measured, so
+    // the room still counts as over; the next big write re-measures it first (stillOver) and lands.
+    const p = await start({ limits: { maxRoomDocBytes: 1000, measureEveryMs: 200, measureAfterBytes: 100 } });
+    const name = room();
+    const server = () => docs.get(name)!;
+    const stroke = (text: string) => {
+      const d = new Y.Doc();
+      d.getArray('strokes').push([text]);
+      return syncUpdate(Y.encodeStateAsUpdate(d));
+    };
+    // A draws two 600-byte strokes: over the limit, A is closed and the room is marked over.
+    const a = await open(p, name);
+    const closedA = closeCode(a);
+    a.send(stroke('x'.repeat(600)));
+    a.send(stroke('y'.repeat(600)));
+    expect(await closedA).toBe(CLOSE.tooMuch.code);
+    // B deletes both, then draws a 400-byte stroke (over the 256 bytes an over-limit room takes).
+    const b = await open(p, name);
+    const local = new Y.Doc();
+    Y.applyUpdate(local, Y.encodeStateAsUpdate(server()));
+    let before = Y.encodeStateVector(local);
+    local.getArray('strokes').delete(0, 2);
+    b.send(syncUpdate(Y.encodeStateAsUpdate(local, before)));
+    await vi.waitFor(() => expect(server().getArray('strokes').length).toBe(0));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    before = Y.encodeStateVector(local);
+    local.getArray('strokes').push(['z'.repeat(400)]);
+    b.send(syncUpdate(Y.encodeStateAsUpdate(local, before)));
+    await vi.waitFor(() => expect(server().getArray('strokes').length).toBe(1));
+    expect(b.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("refuses a connection's messages while too many of the server's replies to it are unread", async () => {
+    // A limit below zero: as if the queue were always too full.
+    const p = await start({ limits: { maxBufferedBytes: -1 } });
+    const ws = await open(p, room());
+    const closed = closeCode(ws);
+    ws.send(SYNC_STEP_1);
+    expect(await closed).toBe(CLOSE.tooMuch.code);
+  });
+
+  it('closes an address that keeps opening connections', async () => {
+    const p = await start({ limits: { attemptsPerIpPerMinute: 2 }, clientIp: () => '1.2.3.4' });
+    (await open(p, room())).close();
+    (await open(p, room())).close();
+    expect(await closeCode(await open(p, room()))).toBe(CLOSE.tooManyFromIp.code);
+  });
+
+  it('closes a connection that sends one oversized presence message, or too many presence bytes', async () => {
+    const p = await start({ limits: { maxAwarenessMessageBytes: 30, maxAwarenessBytesPerWindow: 1_000_000 } });
+    const big = await open(p, room());
+    const closedBig = closeCode(big);
+    // A valid presence update for one id whose state is just too long.
+    const json = Buffer.from(`{"a":"${'x'.repeat(60)}"}`);
+    const update = [1, 1, 1, json.length, ...json];
+    big.send(Buffer.from([1, update.length, ...update]));
+    expect(await closedBig).toBe(CLOSE.tooMuch.code);
+
+    const q = await start({ limits: { maxAwarenessBytesPerWindow: 100 } });
+    const chatty = await open(q, room());
+    const closedChatty = closeCode(chatty);
+    for (let i = 0; i < 20; i += 1) chatty.send(awarenessMessage(1));
+    expect(await closedChatty).toBe(CLOSE.tooMuch.code);
+  });
+
+  it('refuses an address that creates too many new rooms, but lets it join existing ones', async () => {
+    const p = await start({ limits: { newRoomsPerIpPerHour: 2 }, clientIp: () => '1.2.3.4' });
+    const first = room();
+    await open(p, first);
+    await open(p, room());
+    expect(await closeCode(await open(p, room()))).toBe(CLOSE.tooManyNewRooms.code);
+    expect(await accepted(await open(p, first))).toBe(true);
+  });
+
+  it('closes a connection that claims more presence ids than one tab has', async () => {
+    const p = await start({ limits: { maxAwarenessIdsPerConn: 4 } });
+    const ok = await open(p, room());
+    ok.send(awarenessMessage(4));
+    const bad = await open(p, room());
+    const closed = closeCode(bad);
+    bad.send(awarenessMessage(5));
+    expect(await closed).toBe(CLOSE.tooMuch.code);
+    expect(ok.readyState).toBe(WebSocket.OPEN);
   });
 });

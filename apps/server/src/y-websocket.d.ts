@@ -6,6 +6,7 @@ declare module 'y-websocket/bin/utils' {
   export function setupWSConnection(conn: WebSocket, req: IncomingMessage, opts?: { docName?: string; gc?: boolean }): void;
   // The server's copy of a room's document (created if new). The room name is the WebSocket path.
   export function getYDoc(docName: string, gc?: boolean): Y.Doc;
-  // Every room document the server holds, by room name, with its open connections.
-  export const docs: Map<string, Y.Doc & { conns: Map<unknown, unknown> }>;
+  // Every room document the server holds, by room name, with its open connections, each mapped to
+  // the presence (awareness) ids it controls.
+  export const docs: Map<string, Y.Doc & { conns: Map<unknown, Set<number>> }>;
 }
