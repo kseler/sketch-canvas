@@ -43,6 +43,10 @@ export const SYNC_LIMITS = {
   maxRooms: 500,
   // New rooms one address may create per hour, so one script can't fill the room limit.
   newRoomsPerIpPerHour: 20,
+  // Rooms one address created that are still in memory. Rooms expire (roomExpiry.ts), but one tiny
+  // change an hour keeps a room for up to a day: without this, 20 an hour would let two addresses
+  // hold every room. The same number as connections per address.
+  liveRoomsPerIp: 10,
   // Per connection, per window: messages, bytes of drawing (document updates) and bytes of presence.
   windowMs: 10_000,
   maxMessagesPerWindow: 600,
@@ -227,6 +231,20 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
   // Recent times per address: rooms it created (an hour) and connection attempts (a minute).
   const newRooms = new Map<string, number[]>();
   const attempts = new Map<string, number[]>();
+  // Rooms each address created, still in memory (expired ones are dropped as it goes).
+  const createdBy = new Map<string, Set<string>>();
+  function liveRoomsOf(ip: string): Set<string> {
+    const prune = (key: string, ids: Set<string>) => {
+      for (const id of ids) if (!docs.has(id)) ids.delete(id);
+      if (ids.size === 0) createdBy.delete(key);
+    };
+    // Addresses that never came back: at most maxRooms sets hold live rooms, so this empties out.
+    if (createdBy.size > 10_000) for (const [key, ids] of createdBy) prune(key, ids);
+    const ids = createdBy.get(ip) ?? new Set<string>();
+    prune(ip, ids);
+    createdBy.set(ip, ids);
+    return ids;
+  }
   const HOUR = 60 * 60 * 1000;
   const MINUTE = 60 * 1000;
   let lastSweep = 0;
@@ -329,7 +347,12 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
       const fromIp = perIp.get(ip) ?? 0;
       if (fromIp >= limits.perIp) return closeWith(ws, CLOSE.tooManyFromIp);
       if (isNew && !underLimit(newRooms, ip, now, HOUR, limits.newRoomsPerIpPerHour)) return closeWith(ws, CLOSE.tooManyNewRooms);
-      if (isNew) newRooms.get(ip)?.push(now);
+      if (isNew) {
+        const created = liveRoomsOf(ip);
+        if (created.size >= limits.liveRoomsPerIp) return closeWith(ws, CLOSE.tooManyNewRooms);
+        newRooms.get(ip)?.push(now);
+        created.add(roomId);
+      }
       perIp.set(ip, fromIp + 1);
       ws.on('close', () => {
         const left = (perIp.get(ip) ?? 1) - 1;
