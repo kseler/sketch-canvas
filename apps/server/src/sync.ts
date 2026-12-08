@@ -43,6 +43,10 @@ export const SYNC_LIMITS = {
   maxRooms: 500,
   // New rooms one address may create per hour, so one script can't fill the room limit.
   newRoomsPerIpPerHour: 20,
+  // Rooms one address created that are still in memory. Rooms expire (roomExpiry.ts), but one tiny
+  // change an hour keeps a room for up to a day: without this, 20 an hour would let two addresses
+  // hold every room. The same number as connections per address.
+  liveRoomsPerIp: 10,
   // Per connection, per window: messages, bytes of drawing (document updates) and bytes of presence.
   windowMs: 10_000,
   maxMessagesPerWindow: 600,
@@ -79,13 +83,24 @@ export const CLOSE = {
   tooMuch: { code: 4003, reason: 'too much data' },
   serverFull: { code: 4004, reason: 'server full' },
   tooManyNewRooms: { code: 4005, reason: 'too many new rooms' },
+  expired: { code: 4006, reason: 'room expired' },
 } as const;
+
+// Closes with one of our codes, so the tab can say why instead of reconnecting. Nothing more it
+// sends is applied, and the socket is cut off if the other side doesn't finish closing in a second.
+export function closeWith(ws: WebSocket, why: { code: number; reason: string }): void {
+  ws.removeAllListeners('message');
+  ws.close(why.code, why.reason);
+  setTimeout(() => ws.terminate(), 1000).unref();
+}
 
 export type SyncOptions = {
   // Pages allowed to open a room connection (the same list as the API's). Without it, any.
   allowedOrigins?: readonly string[];
   // The client's address (clientIp.ts). Default: the socket's.
   clientIp?: (req: IncomingMessage) => string;
+  // Rooms that expired (roomExpiry.ts): refused, so an old tab can't bring the drawing back.
+  isExpired?: (roomId: string) => boolean;
   limits?: Partial<SyncLimits>;
 };
 
@@ -216,6 +231,20 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
   // Recent times per address: rooms it created (an hour) and connection attempts (a minute).
   const newRooms = new Map<string, number[]>();
   const attempts = new Map<string, number[]>();
+  // Rooms each address created, still in memory (expired ones are dropped as it goes).
+  const createdBy = new Map<string, Set<string>>();
+  function liveRoomsOf(ip: string): Set<string> {
+    const prune = (key: string, ids: Set<string>) => {
+      for (const id of ids) if (!docs.has(id)) ids.delete(id);
+      if (ids.size === 0) createdBy.delete(key);
+    };
+    // Addresses that never came back: at most maxRooms sets hold live rooms, so this empties out.
+    if (createdBy.size > 10_000) for (const [key, ids] of createdBy) prune(key, ids);
+    const ids = createdBy.get(ip) ?? new Set<string>();
+    prune(ip, ids);
+    createdBy.set(ip, ids);
+    return ids;
+  }
   const HOUR = 60 * 60 * 1000;
   const MINUTE = 60 * 1000;
   let lastSweep = 0;
@@ -231,14 +260,6 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
     return recent.length < max;
   }
   const wss = new WebSocketServer({ noServer: true, maxPayload: limits.maxPayloadBytes });
-
-  // Closes with one of our codes, so the tab can say why instead of reconnecting. Nothing more it
-  // sends is applied, and the socket is cut off if the other side doesn't finish closing in a second.
-  const refuse = (ws: WebSocket, why: { code: number; reason: string }) => {
-    ws.removeAllListeners('message');
-    ws.close(why.code, why.reason);
-    setTimeout(() => ws.terminate(), 1000).unref();
-  };
 
   // Puts our checks in front of y-websocket's own message handler: a message over a limit is
   // refused before it is applied to the room or sent on to the others.
@@ -265,7 +286,7 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
       const step = message[1];
       // Unknown types, and sync messages that aren't step 1, step 2 or an update, are refused.
       if (type === undefined || !KNOWN_TYPES.has(type) || (type === MESSAGE_SYNC && (step === undefined || step > SYNC_UPDATE))) {
-        return refuse(ws, CLOSE.tooMuch);
+        return closeWith(ws, CLOSE.tooMuch);
       }
       const writes = type === MESSAGE_SYNC && step !== SYNC_STEP_1;
       messages += 1;
@@ -287,7 +308,7 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
         ws.bufferedAmount > limits.maxBufferedBytes ||
         (writes && message.length > OVER_LIMIT_WRITE_BYTES && stillOver(room, doc, limits)) ||
         (writes && message.length > SMALL_WRITE_BYTES && mayOverflow(room, doc, limits, message.length));
-      if (refused) return refuse(ws, CLOSE.tooMuch);
+      if (refused) return closeWith(ws, CLOSE.tooMuch);
 
       const addedBefore = room.added;
       for (const handler of handlers) handler.call(ws, data, isBinary);
@@ -295,7 +316,7 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
       // control more presence ids than one message claimed.
       const pending = writes && dropPending(room, doc, limits.maxRoomDocBytes);
       const grew = room.added > addedBefore && grewPastLimit(room, doc, limits);
-      if (pending || grew || (doc.conns.get(ws)?.size ?? 0) > limits.maxAwarenessIdsPerConn) refuse(ws, CLOSE.tooMuch);
+      if (pending || grew || (doc.conns.get(ws)?.size ?? 0) > limits.maxAwarenessIdsPerConn) closeWith(ws, CLOSE.tooMuch);
     });
   }
 
@@ -307,25 +328,31 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
     try {
       // The same room name setupWSConnection uses: the URL path without the leading slash or query.
       // Only room names the web app makes (and /api/generate accepts). Anything else would still
-      // get its own document in memory, kept for good: refuse it before one is made.
+      // get its own document in memory: refuse it before one is made.
       // Every attempt counts, refused ones included, before anything else is looked at.
       const ip = clientIp(req);
       const now = Date.now();
       const attemptAllowed = underLimit(attempts, ip, now, MINUTE, limits.attemptsPerIpPerMinute);
       attempts.get(ip)?.push(now);
-      if (!attemptAllowed) return refuse(ws, CLOSE.tooManyFromIp);
+      if (!attemptAllowed) return closeWith(ws, CLOSE.tooManyFromIp);
       const roomId = roomNameFromUrl(req.url);
       if (!ROOM_ID.test(roomId)) {
         ws.terminate();
         return;
       }
+      if (options.isExpired?.(roomId)) return closeWith(ws, CLOSE.expired);
       const isNew = !docs.has(roomId);
-      if (isNew && docs.size >= limits.maxRooms) return refuse(ws, CLOSE.serverFull);
-      if ((docs.get(roomId)?.conns.size ?? 0) >= limits.perRoom) return refuse(ws, CLOSE.roomFull);
+      if (isNew && docs.size >= limits.maxRooms) return closeWith(ws, CLOSE.serverFull);
+      if ((docs.get(roomId)?.conns.size ?? 0) >= limits.perRoom) return closeWith(ws, CLOSE.roomFull);
       const fromIp = perIp.get(ip) ?? 0;
-      if (fromIp >= limits.perIp) return refuse(ws, CLOSE.tooManyFromIp);
-      if (isNew && !underLimit(newRooms, ip, now, HOUR, limits.newRoomsPerIpPerHour)) return refuse(ws, CLOSE.tooManyNewRooms);
-      if (isNew) newRooms.get(ip)?.push(now);
+      if (fromIp >= limits.perIp) return closeWith(ws, CLOSE.tooManyFromIp);
+      if (isNew && !underLimit(newRooms, ip, now, HOUR, limits.newRoomsPerIpPerHour)) return closeWith(ws, CLOSE.tooManyNewRooms);
+      if (isNew) {
+        const created = liveRoomsOf(ip);
+        if (created.size >= limits.liveRoomsPerIp) return closeWith(ws, CLOSE.tooManyNewRooms);
+        newRooms.get(ip)?.push(now);
+        created.add(roomId);
+      }
       perIp.set(ip, fromIp + 1);
       ws.on('close', () => {
         const left = (perIp.get(ip) ?? 1) - 1;

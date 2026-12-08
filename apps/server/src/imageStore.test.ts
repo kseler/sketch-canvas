@@ -111,3 +111,43 @@ describe('no half-written leftovers', () => {
     expect((await readdir(dir)).filter((name) => name.endsWith('.partial'))).toEqual([]);
   });
 });
+
+describe('createImageStore remove', () => {
+  it('deletes the picture file', async () => {
+    const store = createImageStore(dir);
+    const { id } = await store.save(BYTES);
+    await store.remove(id);
+    expect(await readdir(dir)).toEqual([]);
+    expect(await store.read(`${id}.png`)).toBeNull();
+  });
+
+  it('only deletes the picture asked for', async () => {
+    const store = createImageStore(dir);
+    const a = await store.save(BYTES);
+    const b = await store.save(BYTES);
+    await store.remove(a.id);
+    expect(await readdir(dir)).toEqual([`${b.id}.png`]);
+  });
+
+  it('is fine when the file is already gone', async () => {
+    await expect(createImageStore(dir).remove(V4)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['a path that climbs out of the folder', '../x'],
+    ['a name that is not a UUID', 'abc'],
+    ['a UUID with an extension tacked on', `${V4}.png`],
+    ['an empty id', ''],
+  ])('touches nothing and does not throw for %s', async (_label, id) => {
+    const outside = path.join(path.dirname(dir), 'x.png');
+    await writeFile(outside, 'keep');
+    await writeFile(path.join(dir, 'abc.png'), 'keep');
+    try {
+      await expect(createImageStore(dir).remove(id)).resolves.toBeUndefined();
+      expect(await readFile(outside, 'utf8')).toBe('keep');
+      expect(await readdir(dir)).toEqual(['abc.png']);
+    } finally {
+      await rm(outside, { force: true });
+    }
+  });
+});

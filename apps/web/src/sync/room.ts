@@ -17,7 +17,7 @@ export type Room = {
   // The room's generation job, written by the server. Unknown until checked (see lib/jobs.ts).
   job: Y.Map<unknown>;
   awareness: Awareness;
-  // Set when the server closed the room for good (full, too much data...): the tab stops
+  // Set when the server closed the room for good (full, expired, too much data...): the tab stops
   // reconnecting. `subscribeClosed` is for useSyncExternalStore.
   closed: () => RoomClosed | null;
   subscribeClosed: (listener: () => void) => () => void;

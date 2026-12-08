@@ -32,7 +32,7 @@ function setup() {
   const make = createMakePicture({
     checkContent,
     generateImage,
-    store: { save, read: vi.fn() },
+    store: { save, read: vi.fn(), remove: vi.fn() },
     rooms: { add },
     now: () => NOW,
   });
@@ -159,7 +159,7 @@ describe('createMakePicture', () => {
     const make = createMakePicture({
       checkContent: async () => {},
       generateImage: async () => ({ png: PNG, width: 1, height: 1 }),
-      store: { save: async () => ({ id: ID, url: `/api/images/${ID}.png` }), read: vi.fn() },
+      store: { save: async () => ({ id: ID, url: `/api/images/${ID}.png` }), read: vi.fn(), remove: vi.fn() },
       rooms: { add },
     });
     const before = Date.now();

@@ -725,6 +725,7 @@ describe('GET /api/images/:file', () => {
   const store = (): ImageStore & { read: ReturnType<typeof vi.fn> } => ({
     save: vi.fn(),
     read: vi.fn(async (name: string) => (name === `${ID}.png` ? BYTES : null)),
+    remove: vi.fn(),
   });
 
   it('serves a stored picture as an immutable, non-sniffable PNG', async () => {

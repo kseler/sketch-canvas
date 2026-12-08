@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -90,6 +90,21 @@ describe('createRoomImages add', () => {
     const rooms = createRoomImages({ getDoc: s.getDoc, logPath: dir });
     await expect(rooms.add('room-1', record(1))).rejects.toThrow();
     expect(s.getDoc('room-1').getArray(IMAGES_ARRAY).length).toBe(0);
+  });
+});
+
+describe('createRoomImages rooms', () => {
+  it('lists the rooms with pictures, from the log too, until they are forgotten', async () => {
+    const s = server();
+    const before = createRoomImages({ getDoc: s.getDoc, logPath });
+    await before.add('room-1', record(1));
+    await before.add('room-2', record(2));
+    const after = createRoomImages({ getDoc: s.getDoc, logPath });
+    expect(after.rooms()).toEqual([]);
+    await after.load();
+    expect(after.rooms()).toEqual(['room-1', 'room-2']);
+    await after.forget('room-1');
+    expect(after.rooms()).toEqual(['room-2']);
   });
 });
 
@@ -238,5 +253,88 @@ describe('createRoomImages latestId', () => {
     await rooms.add('room-1', record(2));
     expect(rooms.latestId('room-1')).toBe(uuid(2));
     expect(rooms.latestId('room-2')).toBeNull();
+  });
+});
+
+describe('createRoomImages forget', () => {
+  const write = async (text: string) => {
+    await mkdir(path.dirname(logPath), { recursive: true });
+    await writeFile(logPath, text);
+  };
+
+  it("removes only that room's lines and returns their ids, keeping other rooms and unreadable lines", async () => {
+    await write(
+      line('room-1', record(1)) + line('room-2', record(2)) + 'not json\n' + line('room-1', record(3)) + line('room-3', record(4)),
+    );
+    const rooms = createRoomImages({ getDoc: server().getDoc, logPath });
+    expect((await rooms.forget('room-1')).sort()).toEqual([uuid(1), uuid(3)]);
+    expect(await readFile(logPath, 'utf8')).toBe(line('room-2', record(2)) + 'not json\n' + line('room-3', record(4)));
+  });
+
+  it('also returns pictures older than KEPT_PER_ROOM, which only the log still knows', async () => {
+    const total = KEPT_PER_ROOM + 5;
+    await write(Array.from({ length: total }, (_, i) => line('room-1', record(i + 1))).join(''));
+    const rooms = createRoomImages({ getDoc: server().getDoc, logPath });
+    await rooms.load();
+    const forgotten = await rooms.forget('room-1');
+    expect(forgotten).toHaveLength(total);
+    expect(forgotten).toContain(uuid(1));
+    expect(await readFile(logPath, 'utf8')).toBe('');
+  });
+
+  it('returns [] when there is no log file, and creates none', async () => {
+    const rooms = createRoomImages({ getDoc: server().getDoc, logPath });
+    expect(await rooms.forget('room-1')).toEqual([]);
+    await expect(readFile(logPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('returns [] and leaves the file as it was when the room has no lines', async () => {
+    const text = line('room-2', record(2)) + 'not json\n';
+    await write(text);
+    const before = await stat(logPath);
+    const rooms = createRoomImages({ getDoc: server().getDoc, logPath });
+    expect(await rooms.forget('room-1')).toEqual([]);
+    expect(await readFile(logPath, 'utf8')).toBe(text);
+    // Not rewritten: a rewrite renames a new file over it, which would change the inode.
+    expect((await stat(logPath)).ino).toBe(before.ino);
+  });
+
+  it('gives the room no pictures back after a restart, and leaves the others theirs', async () => {
+    const s = server();
+    const rooms = createRoomImages({ getDoc: s.getDoc, logPath });
+    await rooms.add('room-1', record(1));
+    await rooms.add('room-2', record(2));
+    await rooms.forget('room-1');
+
+    s.restart();
+    const after = createRoomImages({ getDoc: s.getDoc, logPath });
+    expect(await after.load()).toEqual({ loaded: 1, skipped: 0 });
+    after.open('room-1');
+    after.open('room-2');
+    expect(ids(s.getDoc('room-1'))).toEqual([]);
+    expect(ids(s.getDoc('room-2'))).toEqual([uuid(2)]);
+  });
+
+  it('does not bring the pictures back into the room later in the same process', async () => {
+    const s = server();
+    const rooms = createRoomImages({ getDoc: s.getDoc, logPath });
+    await rooms.add('room-1', record(1));
+    await rooms.forget('room-1');
+    // A fresh document for the same id (the old one was dropped) is not seeded with old pictures.
+    s.restart();
+    rooms.open('room-1');
+    expect(ids(s.getDoc('room-1'))).toEqual([]);
+  });
+
+  it('does not lose an add that starts while forget is running', async () => {
+    const s = server();
+    const rooms = createRoomImages({ getDoc: s.getDoc, logPath });
+    await rooms.add('room-1', record(1));
+    await rooms.add('room-2', record(2));
+    const forgetting = rooms.forget('room-1');
+    const adding = rooms.add('room-2', record(3));
+    expect(await forgetting).toEqual([uuid(1)]);
+    await adding;
+    expect(await readFile(logPath, 'utf8')).toBe(line('room-2', record(2)) + line('room-2', record(3)));
   });
 });

@@ -228,6 +228,14 @@ describe('limits', () => {
     expect(await accepted(await open(p, name, { Origin: 'http://ok.test' }))).toBe(true);
   });
 
+  it('closes a connection to an expired room with "room expired", makes no document for it, and still serves other rooms', async () => {
+    const gone = room();
+    const p = await start({ isExpired: (id) => id === gone });
+    expect(await closeCode(await open(p, gone))).toBe(CLOSE.expired.code);
+    expect(docs.has(gone)).toBe(false);
+    expect(await accepted(await open(p, room()))).toBe(true);
+  });
+
   it('closes a connection past the people limit with "room full", and lets one in when someone leaves', async () => {
     const p = await start({ limits: { perRoom: 2 } });
     const name = room();
@@ -538,6 +546,21 @@ describe('limits', () => {
     await open(p, room());
     expect(await closeCode(await open(p, room()))).toBe(CLOSE.tooManyNewRooms.code);
     expect(await accepted(await open(p, first))).toBe(true);
+  });
+
+  it('refuses an address a new room while it has created too many live ones, and lets it again once one expires', async () => {
+    let ip = '1.2.3.4';
+    const p = await start({ limits: { liveRoomsPerIp: 2 }, clientIp: () => ip });
+    const first = room();
+    await open(p, first);
+    await open(p, room());
+    expect(await closeCode(await open(p, room()))).toBe(CLOSE.tooManyNewRooms.code);
+    expect(await accepted(await open(p, first))).toBe(true); // joining is fine
+    ip = '5.6.7.8';
+    expect(await accepted(await open(p, room()))).toBe(true); // other addresses are not affected
+    ip = '1.2.3.4';
+    docs.delete(first); // as room expiry does
+    expect(await accepted(await open(p, room()))).toBe(true);
   });
 
   it('closes a connection that claims more presence ids than one tab has', async () => {

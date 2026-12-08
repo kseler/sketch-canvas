@@ -16,11 +16,12 @@ export type StoredImage = { id: string; url: string };
 export type ImageStore = {
   save(png: Uint8Array): Promise<StoredImage>;
   read(fileName: string): Promise<Uint8Array | null>;
+  // Deletes a stored picture by id. An id that isn't one of ours, or a file already gone, is ignored.
+  remove(id: string): Promise<void>;
 };
 
 // `newId` is for tests; the server always uses random UUIDs.
-// Pictures are never deleted yet: the daily caps bound how fast they pile up (about 60 a day at
-// the default $2). Cleanup (a retention period) is on the list before a public deploy.
+// Pictures are deleted when their room expires (roomExpiry.ts).
 export function createImageStore(dir: string, newId: () => string = randomUUID): ImageStore {
   return {
     async save(png) {
@@ -48,6 +49,13 @@ export function createImageStore(dir: string, newId: () => string = randomUUID):
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
       }
+    },
+    async remove(id) {
+      const fileName = `${id}.png`;
+      if (!IMAGE_FILE_NAME.test(fileName)) return;
+      await unlink(path.join(dir, fileName)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
     },
   };
 }
