@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import styles from './App.module.css';
 import { Canvas } from './components/Canvas';
 import { ResultPanel } from './components/ResultPanel';
+import { RoomClosedNotice } from './components/RoomClosedNotice';
 import { Toolbar } from './components/Toolbar';
 import { TopBar } from './components/TopBar';
 import { useHasPicture } from './hooks/useHasPicture';
@@ -187,6 +188,7 @@ export function App() {
               </div>
             </div>
             {panelOpen && <div className={styles.overlay} onClick={closePanel} aria-hidden="true" />}
+            <RoomClosedNotice room={room} />
             <ResultPanel
               key={`${room.name}-result`}
               open={panelOpen}

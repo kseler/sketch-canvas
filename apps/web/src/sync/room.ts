@@ -2,6 +2,7 @@ import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
 import { JOB_MAP } from '../lib/jobs';
 import type { Stroke } from '../types';
+import { closeReason, type RoomClosed } from './closeReason';
 
 // Awareness: short-lived per-person state (name, cursor, stroke in progress). Unlike the document,
 // it has no history and disappears when the person leaves.
@@ -16,6 +17,10 @@ export type Room = {
   // The room's generation job, written by the server. Unknown until checked (see lib/jobs.ts).
   job: Y.Map<unknown>;
   awareness: Awareness;
+  // Set when the server closed the room for good (full, too much data...): the tab stops
+  // reconnecting. `subscribeClosed` is for useSyncExternalStore.
+  closed: () => RoomClosed | null;
+  subscribeClosed: (listener: () => void) => () => void;
   destroy: () => void;
 };
 
@@ -29,6 +34,21 @@ export function joinRoom(name: string): Room {
   const images = doc.getArray<unknown>('images');
   const job = doc.getMap<unknown>(JOB_MAP);
 
+  // The server closed us with one of its own codes: stop reconnecting (it would refuse again) and
+  // tell the screen why.
+  let closed: RoomClosed | null = null;
+  const listeners = new Set<() => void>();
+  provider.on('connection-close', (event) => {
+    const reason = closeReason(event?.code);
+    if (!reason || closed) return;
+    closed = reason;
+    provider.shouldConnect = false;
+    // Also stops syncing with this browser's other tabs (y-websocket's BroadcastChannel). After this
+    // close has finished.
+    queueMicrotask(() => provider.disconnect());
+    listeners.forEach((listener) => listener());
+  });
+
   // No leave handler: when the page closes, the server removes our presence as soon as the socket
   // closes. (Closing one of several tabs of the room in one browser can leave that tab visible
   // until the 30s awareness timeout; accepted.)
@@ -39,6 +59,11 @@ export function joinRoom(name: string): Room {
     images,
     job,
     awareness: provider.awareness,
+    closed: () => closed,
+    subscribeClosed: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     destroy: () => {
       provider.destroy();
       doc.destroy();
