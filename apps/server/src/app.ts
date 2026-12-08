@@ -1,4 +1,4 @@
-import { Hono, type MiddlewareHandler } from 'hono';
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
 import { DEFAULT_ALLOWED_ORIGINS } from './config';
 import type { DescribeSketch } from './describeSketch';
@@ -34,6 +34,8 @@ export type AppOptions = {
   traceJob?: TraceJob;
   // What a room has spent today and its budget, for the cost meter (generate.ts).
   roomSpend?: RoomSpend;
+  // The request's client address, for the per-address Generate limit (clientIp.ts).
+  clientIp?: (c: Context) => string;
 };
 
 // CORS alone does not stop a request: it only stops the browser from reading the answer, and it
@@ -77,6 +79,7 @@ export function createApp({
   jobLimits,
   traceJob,
   roomSpend,
+  clientIp,
 }: AppOptions): Hono {
   const app = new Hono();
   // Lets the listed origins read our answers. Other sites can't read them, and can't send JSON
@@ -87,7 +90,7 @@ export function createApp({
   app.use('/api/*', postGuard(allowedOrigins));
   app.get('/api/health', (c) => c.json({ ok: true }));
   const limits = jobLimits ? { limits: jobLimits } : {};
-  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, latestPictureId, cache, isRoomOpen, traceJob, roomSpend, ...limits }));
+  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, latestPictureId, cache, isRoomOpen, traceJob, roomSpend, clientIp, ...limits }));
   // A stored picture. Only names our store writes can match (UUID + .png), so no other file can be
   // read. nosniff: browsers must treat it as the PNG we say it is, never guess another type.
   app.get('/api/images/:file', async (c) => {

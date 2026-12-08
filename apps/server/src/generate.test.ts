@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type AppOptions } from './app';
 import { createRoomLocks, type RoomLocks } from './roomLocks';
-import { DEFAULT_JOB_LIMITS, MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
+import { DEFAULT_JOB_LIMITS, IP_LIMIT, MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
 import type { BriefOutcome, DescribeSketch } from './describeSketch';
 import { BudgetExceededError } from './budget';
 import { NotBilledError, PaidCallTimeoutError } from './cost';
@@ -1252,5 +1252,35 @@ describe('cost meter', () => {
   it('ends jobs without a meter when the server gives no room spend', async () => {
     const s = await setup({ withSpend: false });
     expect(await s.generate()).not.toHaveProperty('meter');
+  });
+});
+
+describe('per-address limit', () => {
+  const ask = (a: ReturnType<typeof createApp>, roomId: string) =>
+    a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...validBody, roomId }) });
+
+  it('refuses an address past its jobs per window with 429, and leaves other addresses alone', async () => {
+    let ip = '1.2.3.4';
+    const j = fakeJobs();
+    // The default limit (IP_LIMIT: 20 an hour), each request in its own room.
+    const small = createApp({ describeSketch: fakeDescribe, jobs: j.jobs, clientIp: () => ip, jobLimits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: 0 } });
+    for (let i = 0; i < IP_LIMIT.max; i += 1) expect((await ask(small, `room-${i}`)).status).toBe(202);
+    const refused = await ask(small, 'room-x');
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ error: 'You have made a lot of pictures. Try again in an hour.' });
+    ip = '5.6.7.8';
+    expect((await ask(small, 'room-y')).status).toBe(202);
+  });
+
+  it('does not count refused requests', async () => {
+    const j = fakeJobs();
+    const a = createApp({ describeSketch: fakeDescribe, jobs: j.jobs, clientIp: () => '1.2.3.4', isRoomOpen: () => false });
+    for (let i = 0; i < 25; i += 1) expect((await ask(a, `room-${i}`)).status).toBe(409);
+  });
+
+  it('has no per-address limit without a client address', async () => {
+    const j = fakeJobs();
+    const a = createApp({ describeSketch: fakeDescribe, jobs: j.jobs, jobLimits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: 0 } });
+    for (let i = 0; i < 25; i += 1) expect((await ask(a, `room-${i}`)).status).toBe(202);
   });
 });
