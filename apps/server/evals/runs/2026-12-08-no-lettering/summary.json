@@ -1,0 +1,48 @@
+{
+  "size": "1024x768",
+  "sketches": 5,
+  "totalUsd": 0.44904700000000003,
+  "setups": [
+    {
+      "setup": "A",
+      "label": "A: sketch to image, low",
+      "pictures": 5,
+      "failed": 0,
+      "score": 4.6,
+      "layout": 4.8,
+      "subject": 4.6,
+      "flaws": 4.4,
+      "usdPerPicture": 0.023244,
+      "secondsPerPicture": 4.486
+    },
+    {
+      "setup": "B",
+      "label": "B: brief to image, low",
+      "pictures": 5,
+      "failed": 0,
+      "score": 4.533333333333333,
+      "layout": 4.2,
+      "subject": 4.4,
+      "flaws": 5,
+      "usdPerPicture": 0.0178714,
+      "secondsPerPicture": 7.716800000000001
+    },
+    {
+      "setup": "C",
+      "label": "C: brief to image, medium",
+      "pictures": 5,
+      "failed": 0,
+      "score": 4.333333333333334,
+      "layout": 4,
+      "subject": 4.2,
+      "flaws": 4.8,
+      "usdPerPicture": 0.0307041,
+      "secondsPerPicture": 6.7064
+    }
+  ],
+  "paired": {
+    "sketches": 5,
+    "bMinusA": -0.06666666666666661,
+    "cMinusB": -0.2000000000000001
+  }
+}

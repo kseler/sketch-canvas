@@ -21,7 +21,7 @@ import {
 } from './describeSketch';
 import { estimateTextUsd, imageInputTokens, textCostUsd } from './pricing';
 
-const BRIEF = { subject: 'a cat on a hill', style: 'watercolor', mood: 'calm', palette: ['#3a7bd5'], composition: 'cat centered', lettering: '' };
+const BRIEF = { subject: 'a cat on a hill', style: 'watercolor', mood: 'calm', palette: ['#3a7bd5'], composition: 'cat centered' };
 const BRIEF_JSON = JSON.stringify(BRIEF);
 
 type Reply = Parameters<typeof readBrief>[0];

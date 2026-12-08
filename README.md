@@ -52,7 +52,7 @@ real money (about $0.018 per picture at the dev tier).
   it to the server, which answers at once and runs the rest as a job everyone in the room sees:
   1. checks the PNG and the request (size, origin, one generation per room at a time, at most 8
      on the server);
-  2. asks Claude Haiku for a brief (subject, style, mood, palette, composition, lettering),
+  2. asks Claude Haiku for a brief (subject, style, mood, palette, composition),
      validated with a JSON schema and zod, with any words from the sketch filtered;
   3. builds the image prompt from the brief and runs it through OpenAI's free moderation check,
      which fails closed;
