@@ -37,6 +37,14 @@ export function resultKey(request: { roomId: string; sketch: Uint8Array; mode: '
   );
 }
 
+// Drops the entries for these pictures (a room that expired, roomExpiry.ts). The key can't say which
+// room an entry belongs to (it is a hash), but its picture can.
+export function dropCached(cache: ResultCache, pictureIds: readonly string[]): void {
+  if (pictureIds.length === 0) return;
+  const gone = new Set(pictureIds);
+  for (const [key, value] of cache) if (gone.has(value.picture.id)) cache.delete(key);
+}
+
 function sha256(data: string | Uint8Array): string {
   return createHash('sha256').update(data).digest('hex');
 }

@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type * as Y from 'yjs';
 import { z } from 'zod';
@@ -104,7 +104,7 @@ const LoggedPicture = z.object({
 // How many of a room's pictures the server remembers and puts back after a restart: the newest
 // ones. The web panel only looks at the last 20 entries (LATEST_SCAN in apps/web/src/lib/images.ts),
 // so older ones would only make every tab download a list that grows forever. Their files and log
-// lines stay; retention is on the pre-deploy list.
+// lines stay until the room expires (forget).
 export const KEPT_PER_ROOM = 20;
 
 export type RoomImages = {
@@ -119,6 +119,11 @@ export type RoomImages = {
   // The id of the picture the room shows now (the last one in its `images`), or null. The result
   // cache uses it: a cached picture is reused only while it is still the one on screen.
   latestId(roomId: string): string | null;
+  // Forgets an expired room (roomExpiry.ts): removes its lines from the log and returns the ids of
+  // all its pictures there, so their files can be deleted.
+  forget(roomId: string): Promise<string[]>;
+  // Rooms with pictures in the log, opened or not (room expiry cleans up the ones nobody reopens).
+  rooms(): string[];
 };
 
 // `getDoc` is y-websocket's getYDoc: the server's own copy of the room's document, which it syncs
@@ -128,6 +133,13 @@ export function createRoomImages({ getDoc, logPath }: { getDoc: (roomId: string)
   // A Map, not an object: room ids come from players, and "__proto__" must stay just a key.
   const byRoom = new Map<string, ImageRecord[]>();
   const seeded = new WeakSet<Y.Doc>();
+  // Log writes one at a time: an append landing while forget rewrites the file would be lost.
+  let writing: Promise<unknown> = Promise.resolve();
+  function serial<T>(work: () => Promise<T>): Promise<T> {
+    const run = writing.then(work, work);
+    writing = run.catch(() => {});
+    return run;
+  }
 
   function remember(roomId: string, record: ImageRecord): void {
     const list = byRoom.get(roomId) ?? [];
@@ -178,8 +190,10 @@ export function createRoomImages({ getDoc, logPath }: { getDoc: (roomId: string)
     async add(roomId, record) {
       // Seed first: the room's older pictures go in before this one, and only once.
       open(roomId);
-      await mkdir(path.dirname(logPath), { recursive: true });
-      await appendFile(logPath, `${JSON.stringify({ roomId, record })}\n`);
+      await serial(async () => {
+        await mkdir(path.dirname(logPath), { recursive: true });
+        await appendFile(logPath, `${JSON.stringify({ roomId, record })}\n`);
+      });
       remember(roomId, record);
       const doc = getDoc(roomId);
       serverIds.get(doc)?.add(record.id);
@@ -189,6 +203,36 @@ export function createRoomImages({ getDoc, logPath }: { getDoc: (roomId: string)
     latestId(roomId) {
       const images = getDoc(roomId).getArray<unknown>(IMAGES_ARRAY);
       return images.length === 0 ? null : idOf(images.get(images.length - 1));
+    },
+
+    rooms: () => [...byRoom.keys()],
+
+    forget(roomId) {
+      byRoom.delete(roomId);
+      return serial(async () => {
+        let text: string;
+        try {
+          text = await readFile(logPath, 'utf8');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+          throw error;
+        }
+        const ids: string[] = [];
+        const kept: string[] = [];
+        for (const line of text.split('\n')) {
+          if (line.trim() === '') continue;
+          const parsed = LoggedPicture.safeParse(parseJson(line));
+          if (parsed.success && parsed.data.roomId === roomId) ids.push(parsed.data.record.id);
+          else kept.push(line); // other rooms, and lines we can't read (never deleted on a guess)
+        }
+        if (ids.length === 0) return [];
+        // Written to a new file and renamed over the old one, so a crash leaves one or the other,
+        // never half a log.
+        const next = `${logPath}.next`;
+        await writeFile(next, kept.map((line) => `${line}\n`).join(''));
+        await rename(next, logPath);
+        return ids;
+      });
     },
   };
 }
