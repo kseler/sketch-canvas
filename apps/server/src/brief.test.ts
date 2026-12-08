@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BRIEF_LIMITS, cleanBriefText, cleanDescription, SKETCH_BRIEF_JSON_SCHEMA, SketchBrief } from './brief';
+import { BRIEF_LIMITS, cleanBriefText, cleanDescription, hasContactDetails, SKETCH_BRIEF_JSON_SCHEMA, SketchBrief } from './brief';
 
 const valid = {
   subject: 'a cat on a hill',
@@ -212,5 +212,51 @@ describe('typographic apostrophes, dashes and more lookalikes', () => {
     ['triangular colon', 'a\u02D0 b c'],
   ])('removes %s from descriptions', (_label, value) => {
     expect(cleanDescription(value)).toBe('a b c');
+  });
+});
+
+describe('hasContactDetails', () => {
+  it.each([
+    ['domain', 'shop.com'],
+    ['www domain', 'www.shop.com'],
+    ['url (colon removed by cleaning)', cleanDescription('https://shop.com')],
+    ['uppercase domain', 'SHOP.COM'],
+    ['email', 'name@mail.com'],
+    ['@handle', 'follow @handle'],
+    ['dashed phone', '555-123-4567'],
+    ['bracketed phone', '+1 (555) 123 4567'],
+    ['bare 7 digits', '5551234'],
+    ['fullwidth @ and dot (after cleaning)', cleanDescription('name\uFF20mail\uFF0Ecom')],
+    ['fullwidth full stop (after cleaning)', cleanDescription('shop\uFF0Ecom')],
+    ['Cyrillic lookalike domain', 'sh\u043Ep.\u0441\u043Em'],
+    ['Arabic-Indic digit phone', '\u0665\u0665\u0665\u0661\u0662\u0663\u0664'],
+    ['ideographic full stop', 'shop\u3002com'],
+    ['middle dot', 'shop\u00B7com'],
+    ['vanity toll-free number', 'call 1-800-FLOWERS'],
+    ['spaced toll-free number', '1 800 356 9377'],
+  ])('finds contact details: %s', (_label, text) => {
+    expect(hasContactDetails(text)).toBe(true);
+  });
+
+  it.each([
+    ['words on a cake', 'a cake with the words HAPPY BIRTHDAY on it'],
+    ['apostrophe', "a cat's tail"],
+    ['year', 'HAPPY 2027'],
+    ['decade', 'a 1990s poster'],
+    ['e.g.', 'e.g. watercolor'],
+    ['space after period', 'a sign. Style photo'],
+    ['decimal', '3.5 stars'],
+    ['measurement', 'a 2.5cm border'],
+    ['19th century year', 'a 1850 map'],
+    ['comma list', 'flat vector, bright'],
+  ])('leaves normal brief text alone: %s', (_label, text) => {
+    expect(hasContactDetails(text)).toBe(false);
+  });
+
+  it.each([
+    ['subject', { subject: 'a poster for shop.com' }],
+    ['composition', { composition: 'call 555-123-4567 at the bottom' }],
+  ])('makes SketchBrief reject a %s with contact details', (_label, change) => {
+    expect(SketchBrief.safeParse({ ...valid, ...change }).success).toBe(false);
   });
 });
