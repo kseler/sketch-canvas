@@ -1,0 +1,351 @@
+/* The landing page: solid purple, white text, white cards. Its own palette (the app's tokens are for
+   the light canvas UI). No gradients or decorative shapes. */
+.page {
+  --landing-bg: #703ceb;
+  --landing-footer: #6732dd;
+  --landing-text: #ffffff;
+  /* Lavender for secondary text: #efe7ff rather than the concept's #e4d8ff, which is 4.4:1 on the
+     purple, just under the 4.5:1 that small text needs. */
+  --landing-muted: #efe7ff;
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  background: var(--landing-bg);
+  color: var(--landing-text);
+
+  /* Everything in front of the brush strokes (BrushStrokes.tsx). */
+  & > header,
+  & > main,
+  & > footer {
+    position: relative;
+    z-index: 1;
+  }
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: clamp(12px, 2.2vh, 28px) clamp(16px, 2.5vw, 48px);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-lg);
+  font-weight: 700;
+}
+
+/* The app's logo, outlined, so it reads on purple. */
+.logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 1.5px solid rgb(255 255 255 / 55%);
+  border-radius: var(--radius-md);
+}
+
+.headerLink {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--landing-muted);
+  font-size: var(--text-md);
+  text-decoration: none;
+
+  @media (hover: hover) {
+    &:hover {
+      color: var(--landing-text);
+    }
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--landing-muted);
+    outline-offset: 3px;
+    border-radius: 4px;
+  }
+}
+
+/* Spacing and sizes follow the window's height, so the page fits one screen on a laptop and spreads
+   out on a big monitor; the sections share the free space evenly. */
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: clamp(20px, 4vh, 64px);
+  width: 100%;
+  padding: clamp(8px, 2vh, 40px) var(--space-5);
+}
+
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(10px, 1.8vh, 28px);
+  max-width: 900px;
+  text-align: center;
+}
+
+.eyebrow {
+  margin: 0;
+  color: var(--landing-muted);
+  font-size: clamp(12px, 1.4vh, 16px);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.title {
+  margin: 0;
+  font-size: clamp(36px, min(6.5vw, 8.5vh), 96px);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.lead {
+  max-width: 620px;
+  margin: 0;
+  color: var(--landing-muted);
+  font-size: clamp(15px, 2.1vh, 22px);
+  line-height: 1.55;
+}
+
+/* Outlined pill; on hover it fills white and the text turns purple. */
+.start {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: clamp(12px, 1.6vh, 18px) clamp(24px, 2.8vh, 36px);
+  border: 1.5px solid var(--landing-text);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--landing-text);
+  font: inherit;
+  font-size: clamp(16px, 1.9vh, 22px);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background var(--motion),
+    color var(--motion);
+
+  /* Only where a pointer really hovers: after a tap on a phone it would stay filled. */
+  @media (hover: hover) {
+    &:hover {
+      background: var(--landing-text);
+      color: var(--landing-bg);
+    }
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--landing-muted);
+    outline-offset: 3px;
+  }
+}
+
+.note {
+  margin: calc(-1 * var(--space-2)) 0 0;
+  color: var(--landing-muted);
+  font-size: clamp(13px, 1.4vh, 16px);
+}
+
+/* Three sketch → picture cards; one per row on phones. Wider on big screens, but never so wide
+   (for the window's height) that the page has to scroll. A wrapping row, centered: a card that ends
+   up alone on the last row sits in the middle, as wide as the others (at most half the row). */
+.gallery {
+  --gap: clamp(16px, 2vw, 32px);
+
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--gap);
+  width: min(100%, 1560px, 140vh);
+  container-type: inline-size;
+}
+
+.example {
+  display: flex;
+  flex: 1 1 300px;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: calc((100% - var(--gap)) / 2);
+  margin: 0;
+}
+
+/* Too narrow for two cards side by side (2 × 300px + the gap): one per row, full width. */
+@container (width < 616px) {
+  .example {
+    max-width: none;
+  }
+}
+
+/* Cards lift a little on hover. */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  transition:
+    transform var(--motion),
+    box-shadow var(--motion);
+
+  @media (hover: hover) {
+    &:hover {
+      transform: translateY(-4px);
+      box-shadow: 0 18px 40px rgb(30 10 80 / 28%);
+    }
+  }
+}
+
+.labels {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.aiLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pair {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.image {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+}
+
+.sketch {
+  border: 1px solid var(--border);
+}
+
+/* A small arrow over the gap between the two pictures. */
+.arrow {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgb(20 20 40 / 18%);
+  color: var(--accent);
+  transform: translate(-50%, -50%);
+}
+
+.caption {
+  color: var(--landing-text);
+  font-size: clamp(14px, 1.6vh, 18px);
+  text-align: center;
+}
+
+.features {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3) var(--space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--landing-muted);
+  font-size: clamp(14px, 1.6vh, 18px);
+
+  & li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+}
+
+.footer {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  background: var(--landing-footer);
+  color: var(--landing-muted);
+  font-size: var(--text-sm);
+}
+
+/* Entrance: each card's sketch fades in first, then the picture made from it. --i (set per card)
+   staggers the cards. */
+@keyframes appear {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sketch,
+.picture {
+  animation: appear 500ms ease-out both;
+}
+
+.sketch {
+  animation-delay: calc(var(--i) * 120ms + 150ms);
+}
+
+.picture {
+  animation-delay: calc(var(--i) * 120ms + 650ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sketch,
+  .picture {
+    animation: none;
+  }
+
+  .card,
+  .card:hover {
+    transform: none;
+    transition: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .header {
+    padding: var(--space-4);
+  }
+
+  .main {
+    gap: var(--space-6);
+    padding: var(--space-6) var(--space-4) var(--space-6);
+  }
+
+  .footer {
+    padding: var(--space-4);
+  }
+}

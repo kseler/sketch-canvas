@@ -53,11 +53,30 @@ describe('useRoomName', () => {
     ['a path-like value', '#../etc/passwd'],
     ['a space', '#a%20b'],
     ['a too long id', `#${'a'.repeat(65)}`],
-  ])('gives a fresh valid room for %s hash', (_label, hash) => {
+  ])('gives no room (the landing page) for %s hash, and makes none', (_label, hash) => {
     history.replaceState(null, '', hash || '#');
     const { result } = renderHook(() => useRoomName());
-    expect(isValidRoomId(result.current)).toBe(true);
-    expect(location.hash).toBe(`#${result.current}`);
+    expect(result.current).toBeNull();
+    expect(location.hash).toBe('');
+  });
+
+  it('keeps the rest of the address when it removes a bad id', () => {
+    history.replaceState(null, '', '/?x=1#BAD id!');
+    const { result } = renderHook(() => useRoomName());
+    expect(result.current).toBeNull();
+    expect(location.search).toBe('?x=1');
+    expect(location.hash).toBe('');
+  });
+
+  it('goes back to no room when the hash is removed (Back from a room to the landing page)', async () => {
+    history.replaceState(null, '', '#room-one');
+    const { result } = renderHook(() => useRoomName());
+    const changed = hashChanged();
+    changeHash('');
+    await act(async () => {
+      await changed;
+    });
+    expect(result.current).toBeNull();
   });
 
   it('switches rooms on hashchange', async () => {
