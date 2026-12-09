@@ -1,0 +1,54 @@
+# Fly.io app config. Deploy steps: docs/deploy.md.
+#
+# Exactly one machine, always on: the rooms, the result cache and today's budget live in that one
+# server's memory, so a second machine would split rooms and double the daily caps, and a stopped
+# one would drop every room.
+
+app = "sketch-canvas" # change to your app's name (fly launch / fly apps create)
+primary_region = "fra" # pick the region nearest your players: `fly platform regions`
+
+[build]
+  # Dockerfile at the repo root.
+
+[env]
+  NODE_ENV = "production"
+  PORT = "8080"
+  DATA_DIR = "/data"
+  # Fly's proxy puts the client's address in this header; the per-address limits use it.
+  CLIENT_IP_HEADER = "fly-client-ip"
+  # Node's heap limit, below the machine's 1 GB: past it the server stops with a clear error (and
+  # Fly restarts it) instead of the whole machine running out of memory.
+  NODE_OPTIONS = "--max-old-space-size=768"
+  # The page's own address: the API and the room server accept only this origin.
+  ALLOWED_ORIGINS = "https://sketch-canvas.fly.dev" # change with the app name
+  # Keys are secrets, never here: fly secrets set ANTHROPIC_API_KEY=... (docs/deploy.md).
+
+[[mounts]]
+  source = "sketch_data"
+  destination = "/data"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  # Each open tab holds one WebSocket. Fly's default soft limit is 20 connections per machine;
+  # our own limits allow 60 rooms of 5 people, plus page and API requests.
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 400
+    hard_limit = 500
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/api/health"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"

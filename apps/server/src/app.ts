@@ -1,6 +1,8 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
+import { serveStatic } from '@hono/node-server/serve-static';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
+import { secureHeaders } from 'hono/secure-headers';
 import { z } from 'zod';
 import { MAX_TOKEN_LENGTH, type BotCheck } from './botCheck';
 import { DEFAULT_ALLOWED_ORIGINS } from './config';
@@ -45,6 +47,9 @@ export type AppOptions = {
   botCheck?: { siteKey: string; check: BotCheck };
   // Counters for /metrics and failure log lines (telemetry.ts). Without it, nothing is counted.
   telemetry?: Telemetry;
+  // The built web app (apps/web/dist), served from the same address as the API and the rooms.
+  // Without it (development: Vite serves the page) only the API answers.
+  webDir?: string;
 };
 
 const NewRoomRequest = z.object({ turnstile: z.string().min(1).max(MAX_TOKEN_LENGTH) });
@@ -59,6 +64,34 @@ export const CLIENT_REPORTS_PER_MINUTE = 30;
 // The small JSON routes' bodies (a token or a reason): refused unread above this.
 const SMALL_BODY_BYTES = 4_096;
 const smallBody = bodyLimit({ maxSize: SMALL_BODY_BYTES, onError: (c) => c.json({ error: 'Request too large.' }, 413) });
+
+// The page may load only our own files, talk only to our own server (fetch and the room's
+// WebSocket: 'self' covers wss:// on the same host) and can't be framed by another site.
+const PAGE_CSP = {
+  defaultSrc: ["'self'"],
+  connectSrc: ["'self'"],
+  imgSrc: ["'self'", 'data:', 'blob:'],
+  objectSrc: ["'none'"],
+  baseUri: ["'self'"],
+  formAction: ["'self'"],
+  frameAncestors: ["'none'"],
+};
+
+// The web app's files, with security headers. Vite names every file in assets/ after its content,
+// so those never change and can be cached for good; anything else (index.html) is checked each time.
+// GET and HEAD only; anything else falls through to a 404.
+function serveWebApp(app: Hono, root: string): void {
+  app.get(
+    '*',
+    // The canvas needs no camera, microphone or location: no page script may ask for them.
+    secureHeaders({ contentSecurityPolicy: PAGE_CSP, permissionsPolicy: { camera: [], microphone: [], geolocation: [] } }),
+    async (c, next) => {
+      await next();
+      c.header('Cache-Control', c.req.path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
+    },
+    serveStatic({ root }),
+  );
+}
 
 // CORS alone does not stop a request: it only stops the browser from reading the answer, and it
 // asks first (a preflight) only for "non-simple" requests. A page on another site can still send
@@ -104,6 +137,7 @@ export function createApp({
   clientIp,
   botCheck,
   telemetry = NO_TELEMETRY,
+  webDir,
 }: AppOptions): Hono {
   const app = new Hono();
   const reports = createPerMinute(CLIENT_REPORTS_PER_MINUTE);
@@ -158,6 +192,8 @@ export function createApp({
       'Cache-Control': 'public, max-age=31536000, immutable',
     });
   });
+  // Last, so the API always wins.
+  if (webDir) serveWebApp(app, webDir);
   // Anything a route didn't handle: a fixed reply, and only the error's name in the log.
   app.onError((error, c) => {
     telemetry.event('server_error');

@@ -40,12 +40,13 @@ export const SYNC_LIMITS = {
   // and drop sockets in a tight loop.
   attemptsPerIpPerMinute: 60,
   // Rooms in memory. A new room is refused beyond this; existing rooms keep working. An empty room
-  // is small; the size limits below bound the big ones.
-  maxRooms: 500,
+  // is small. Full ones (5 MiB each, maxRoomDocBytes) measured Dec 8: 100 took 560 MB of heap and
+  // 813 MB of memory in all, too close to the 1 GB machine (fly.toml); 60 take about 340 / 560 MB.
+  maxRooms: 60,
   // New rooms one address may create per hour, so one script can't fill the room limit.
   newRoomsPerIpPerHour: 20,
   // Rooms one address created that are still in memory. Rooms expire (roomExpiry.ts), but one tiny
-  // change an hour keeps a room for up to a day: without this, 20 an hour would let two addresses
+  // change an hour keeps a room for up to a day: without this, 20 an hour would let one address
   // hold every room. The same number as connections per address.
   liveRoomsPerIp: 10,
   // Per connection, per window: messages, bytes of drawing (document updates) and bytes of presence.
