@@ -1,8 +1,11 @@
 import { Image as ImageIcon, Link2, LoaderCircle, Plus, Sparkles, Spline } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import type * as Y from 'yjs';
 import { goToNewRoom } from '../hooks/useRoomName';
+import { useRoomTitle } from '../hooks/useRoomTitle';
 import { initials } from '../lib/identity';
 import type { Person } from '../lib/people';
+import { renameRoom } from '../lib/roomTitle';
 import { NameEditor } from './NameEditor';
 import { Button } from './ui/Button';
 import { Menu } from './ui/Menu';
@@ -21,6 +24,9 @@ export type ResultButtonState = {
 
 type Props = {
   roomName: string;
+  // Where the room's name is stored (lib/roomTitle.ts); null until the room is joined. Read here,
+  // not in App, so a rename re-renders only this bar.
+  roomMeta: Y.Map<unknown> | null;
   people: Person[];
   onRename: (name: string) => void;
   onGenerate: () => void;
@@ -29,8 +35,9 @@ type Props = {
 };
 
 // The bar across the top: the app, the room and who's in it, sharing, and Generate.
-export function TopBar({ roomName, people, onRename, onGenerate, canGenerate, result }: Props) {
+export function TopBar({ roomName, roomMeta, people, onRename, onGenerate, canGenerate, result }: Props) {
   const me = people.find((p) => p.isMe);
+  const roomTitle = useRoomTitle(roomMeta, roomName);
   return (
     <header className={styles.bar}>
       <div className={styles.group}>
@@ -42,8 +49,8 @@ export function TopBar({ roomName, people, onRename, onGenerate, canGenerate, re
         </div>
         <div className={styles.divider} aria-hidden="true" />
         <div className={styles.room}>
-          <span className={styles.roomName} title="Room id: share the link to invite people">
-            {roomName}
+          <span className={styles.roomName} title={`Room ${roomName}: share the link to invite people`}>
+            {roomTitle}
           </span>
           <span className={styles.online}>
             <span className={styles.onlineDot} aria-hidden="true" />
@@ -69,7 +76,15 @@ export function TopBar({ roomName, people, onRename, onGenerate, canGenerate, re
             {me ? <NameEditor name={me.name} onRename={onRename} /> : <span className={styles.faint}>Connecting...</span>}
           </div>
           <div className={styles.menuRow}>
-            <span className={styles.menuLabel}>Room</span>
+            <span className={styles.menuLabel}>Room name</span>
+            {roomMeta ? (
+              <NameEditor name={roomTitle} onRename={(name) => renameRoom(roomMeta, name)} label="Room name" />
+            ) : (
+              <span className={styles.faint}>Connecting...</span>
+            )}
+          </div>
+          <div className={styles.menuRow}>
+            <span className={styles.menuLabel}>Room id</span>
             <code>{roomName}</code>
           </div>
         </Menu>

@@ -11,11 +11,13 @@ import { useJob } from './hooks/useJob';
 import { useNote } from './hooks/useNote';
 import { usePeople } from './hooks/usePeople';
 import { useRoomName } from './hooks/useRoomName';
+import { useUndo } from './hooks/useUndo';
 import { exportSketch } from './lib/exportSketch';
 import { requestGenerate, requestStop } from './lib/generateClient';
 import { budgetUsedPercent, isActive, jobMeter, jobText } from './lib/jobs';
 import { resultButton, viewedAfterLooking } from './lib/resultButton';
 import { readStrokes } from './lib/strokes';
+import { canUndoClear } from './lib/undo';
 import { COLORS, ERASER_SCALE, type Size } from './lib/tools';
 import { joinRoom, type Room } from './sync/room';
 import type { Tool } from './types';
@@ -48,11 +50,15 @@ export function App() {
     room?.awareness.setLocalStateField('user', identity);
   }, [room, identity]);
 
-  // Clear wipes the drawing for everyone in the room and can't be undone yet, so ask first.
+  // Clear wipes the drawing for everyone in the room, so ask first. Whoever cleared can undo it,
+  // unless the drawing is too big to send back (lib/undo.ts).
   const clearCanvas = () => {
     if (!room || room.strokes.length === 0) return;
-    if (window.confirm('Clear the canvas for everyone in this room? This cannot be undone.')) {
+    const undoable = canUndoClear(room.strokes);
+    const question = `Clear the canvas for everyone in this room? ${undoable ? 'You can undo it.' : 'This drawing is too big to undo.'}`;
+    if (window.confirm(question)) {
       room.strokes.delete(0, room.strokes.length);
+      if (!undoable) room.undo.clear();
     }
   };
 
@@ -91,6 +97,8 @@ export function App() {
     viewedJob,
   });
   const lookedAt = viewedAfterLooking(job, viewedJob);
+  // Undo and redo of this tab's own drawing; the keys are off while the panel covers the canvas.
+  const undo = useUndo(room?.undo ?? null, !panelOpen);
   const openPanel = () => {
     if (!room) return;
     setPanelFor(room);
@@ -157,6 +165,7 @@ export function App() {
     <div className={styles.app}>
       <TopBar
         roomName={roomName}
+        roomMeta={room?.meta ?? null}
         people={people}
         onRename={rename}
         onGenerate={() => void generate()}
@@ -184,6 +193,7 @@ export function App() {
                   onColor={setColor}
                   onSize={setSize}
                   onClear={clearCanvas}
+                  undo={undo}
                 />
               </div>
             </div>

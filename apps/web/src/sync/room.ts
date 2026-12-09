@@ -1,6 +1,8 @@
 import { WebsocketProvider } from 'y-websocket';
 import * as Y from 'yjs';
 import { JOB_MAP } from '../lib/jobs';
+import { ROOM_META_MAP } from '../lib/roomTitle';
+import { createStrokeUndo } from '../lib/undo';
 import type { Stroke } from '../types';
 import { closeReason, type RoomClosed } from './closeReason';
 
@@ -17,6 +19,10 @@ export type Room = {
   // The room's generation job, written by the server. Unknown until checked (see lib/jobs.ts).
   job: Y.Map<unknown>;
   awareness: Awareness;
+  // Room details anyone in the room may change: its name (lib/roomTitle.ts).
+  meta: Y.Map<unknown>;
+  // Undo and redo of this tab's own drawing (lib/undo.ts).
+  undo: Y.UndoManager;
   // Set when the server closed the room for good (full, expired, too much data...): the tab stops
   // reconnecting. `subscribeClosed` is for useSyncExternalStore.
   closed: () => RoomClosed | null;
@@ -33,6 +39,8 @@ export function joinRoom(name: string): Room {
   const strokes = doc.getArray<Stroke>('strokes');
   const images = doc.getArray<unknown>('images');
   const job = doc.getMap<unknown>(JOB_MAP);
+  const meta = doc.getMap<unknown>(ROOM_META_MAP);
+  const undo = createStrokeUndo(strokes);
 
   // The server closed us with one of its own codes: stop reconnecting (it would refuse again) and
   // tell the screen why.
@@ -59,12 +67,15 @@ export function joinRoom(name: string): Room {
     images,
     job,
     awareness: provider.awareness,
+    meta,
+    undo,
     closed: () => closed,
     subscribeClosed: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     destroy: () => {
+      undo.destroy();
       provider.destroy();
       doc.destroy();
     },

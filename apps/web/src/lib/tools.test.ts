@@ -4,8 +4,10 @@ import { COLOR_NAMES, COLORS, SIZES, stepSize } from './tools';
 describe('stepSize', () => {
   it('moves through the sizes in order', () => {
     expect(stepSize(2, 1)).toBe(4);
-    expect(stepSize(4, 1)).toBe(10);
-    expect(stepSize(10, -1)).toBe(4);
+    expect(stepSize(4, 1)).toBe(6);
+    expect(stepSize(6, 1)).toBe(8);
+    expect(stepSize(8, 1)).toBe(10);
+    expect(stepSize(10, -1)).toBe(8);
     expect(stepSize(4, -1)).toBe(2);
   });
 

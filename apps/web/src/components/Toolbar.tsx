@@ -3,8 +3,6 @@ import {
   Maximize,
   Minimize,
   Minus,
-  MoreHorizontal,
-  MousePointer2,
   MoveUpRight,
   Pencil,
   Plus,
@@ -14,7 +12,9 @@ import {
   Type,
   Undo2,
 } from 'lucide-react';
+import { useState } from 'react';
 import { useFullscreen } from '../hooks/useFullscreen';
+import type { UndoState } from '../hooks/useUndo';
 import { COLOR_NAMES, COLORS, SIZES, stepSize, type Size } from '../lib/tools';
 import type { Tool } from '../types';
 import { IconButton, SOON } from './ui/Button';
@@ -28,26 +28,27 @@ type Props = {
   onColor: (color: string) => void;
   onSize: (size: Size) => void;
   onClear: () => void;
+  undo: UndoState;
 };
 
 const ICON = 20;
 
-// The floating bar under the canvas. Select, text, rectangle, arrow, more colors, undo and redo are
-// in the design but not built yet: shown, disabled, and left out on narrow windows.
-export function Toolbar({ tool, color, size, onTool, onColor, onSize, onClear }: Props) {
+// The floating bar under the canvas. Text, rectangle and arrow are in the design but not built yet:
+// shown, disabled, and left out on narrow windows.
+export function Toolbar({ tool, color, size, onTool, onColor, onSize, onClear, undo }: Props) {
   const fullscreen = useFullscreen();
   // Picking a color means you want to draw, so it switches back to the pen.
   const pickColor = (c: string) => {
     onColor(c);
     onTool('pen');
   };
+  // The last color chosen in the picker, shown on its swatch. Null until one is picked.
+  const [custom, setCustom] = useState<string | null>(null);
+  const customSelected = tool === 'pen' && custom !== null && color === custom && !COLORS.includes(color);
 
   return (
     <div className={styles.bar} role="toolbar" aria-label="Drawing tools">
       <div className={styles.group}>
-        <IconButton label={`Select (${SOON.toLowerCase()})`} disabled className={styles.placeholder}>
-          <MousePointer2 size={ICON} />
-        </IconButton>
         <IconButton label="Pen" aria-pressed={tool === 'pen'} onClick={() => onTool('pen')}>
           <Pencil size={ICON} />
         </IconButton>
@@ -97,18 +98,35 @@ export function Toolbar({ tool, color, size, onTool, onColor, onSize, onClear }:
             />
           );
         })}
-        <IconButton label={`More colors (${SOON.toLowerCase()})`} disabled className={styles.placeholder}>
-          <MoreHorizontal size={ICON} />
-        </IconButton>
+        {/* Any other color: the browser's own color picker, behind a swatch showing the last pick. */}
+        <label
+          className={`${styles.swatch} ${styles.picker}`}
+          style={custom ? { background: custom } : undefined}
+          title="Pick any color"
+          data-selected={customSelected}
+        >
+          <input
+            type="color"
+            className={styles.pickerInput}
+            aria-label="Pick any color"
+            value={custom ?? '#7048e8'}
+            onChange={(e) => {
+              // Always #rrggbb: browsers give a color input no other value.
+              const c = e.target.value.toLowerCase();
+              setCustom(c);
+              pickColor(c);
+            }}
+          />
+        </label>
       </div>
 
-      <div className={`${styles.separator} ${styles.placeholder}`} aria-hidden="true" />
+      <div className={styles.separator} aria-hidden="true" />
 
-      <div className={`${styles.group} ${styles.placeholder}`}>
-        <IconButton label={`Undo (${SOON.toLowerCase()})`} disabled>
+      <div className={styles.group}>
+        <IconButton label="Undo" title="Undo (Ctrl+Z)" onClick={undo.undo} disabled={!undo.canUndo}>
           <Undo2 size={ICON} />
         </IconButton>
-        <IconButton label={`Redo (${SOON.toLowerCase()})`} disabled>
+        <IconButton label="Redo" title="Redo (Ctrl+Shift+Z)" onClick={undo.redo} disabled={!undo.canRedo}>
           <Redo2 size={ICON} />
         </IconButton>
       </div>
