@@ -1,6 +1,7 @@
 import { ArrowRight, ArrowUpRight, Pencil, Sparkles, Spline, Users } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { goToNewRoom } from '../hooks/useRoomName';
+import { BrushStrokes } from './BrushStrokes';
 import styles from './Landing.module.css';
 
 // Real results from the evals (apps/server/evals): the sketch as Generate sends it, and the picture
@@ -18,6 +19,7 @@ const REPO = 'https://github.com/kseler/sketch-canvas';
 export function Landing() {
   return (
     <div className={styles.page}>
+      <BrushStrokes />
       <header className={styles.header}>
         <span className={styles.brand}>
           <span className={styles.logo} aria-hidden="true">
