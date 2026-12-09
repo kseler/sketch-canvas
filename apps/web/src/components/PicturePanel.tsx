@@ -1,7 +1,7 @@
 import { Download } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import type * as Y from 'yjs';
-import { latestImage, type ImageRecord } from '../lib/images';
+import { latestImage, pictureFileName, type ImageRecord } from '../lib/images';
 import { DotGrid } from './DotGrid';
 import buttonStyles from './ui/Button.module.css';
 import styles from './PicturePanel.module.css';
@@ -43,7 +43,7 @@ export function PicturePanel({ images, busy, actions }: { images: Y.Array<unknow
       <div className={styles.actions}>
         {actions}
         {latest && !busy && (
-          <a href={latest.url} download={`sketch-${latest.id.slice(0, 8)}.png`} className={buttonStyles.button}>
+          <a href={latest.url} download={pictureFileName(latest)} className={buttonStyles.button}>
             <Download size={18} aria-hidden="true" />
             Download
           </a>

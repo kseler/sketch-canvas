@@ -11,7 +11,7 @@ export const COLOR_NAMES: Record<string, string> = {
   '#7048e8': 'Purple',
 };
 
-export const SIZES = [2, 4, 10] as const;
+export const SIZES = [2, 4, 6, 8, 10] as const;
 export type Size = (typeof SIZES)[number];
 
 // The next size up or down, staying at the ends (the toolbar's − and + buttons).

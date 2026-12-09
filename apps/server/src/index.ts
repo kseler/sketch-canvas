@@ -18,7 +18,7 @@ import type { ResultCache } from './resultCache';
 import { createRoomCleanUp, createRoomExpiry, SWEEP_EVERY_MS } from './roomExpiry';
 import { createRoomImages } from './roomImages';
 import { createRoomJobs } from './roomJobs';
-import { attachYjsSync, CLOSE, closeWith, isRoomOpen } from './sync';
+import { attachYjsSync, closeForExpiry, closeWith, isRoomOpen } from './sync';
 import { createTracing, NO_TRACING, readTracingConfig } from './tracing';
 
 // Keys and budget settings live in .env at the repo root (see .env.example). Node reads it
@@ -133,7 +133,7 @@ const cache: ResultCache = new Map();
 const expiry = createRoomExpiry({
   docs,
   // y-websocket's connections are the ws sockets sync.ts handed it.
-  close: (conn) => closeWith(conn as WebSocket, CLOSE.expired),
+  close: (conn, why) => closeWith(conn as WebSocket, closeForExpiry(why)),
   cleanUp: createRoomCleanUp({ roomImages, images, cache }),
   knownRooms: () => roomImages.rooms(),
 });
@@ -164,7 +164,7 @@ attachYjsSync(
   {
     allowedOrigins,
     clientIp: (req) => clientIpOf(ipHeader, req.headers, req.socket.remoteAddress),
-    isExpired: (roomId) => expiry.isExpired(roomId),
+    expiryReason: (roomId) => expiry.expiryReason(roomId),
   },
 );
 

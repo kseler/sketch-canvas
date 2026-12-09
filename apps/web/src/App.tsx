@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import styles from './App.module.css';
 import { Canvas } from './components/Canvas';
 import { ResultPanel } from './components/ResultPanel';
@@ -11,14 +11,20 @@ import { useJob } from './hooks/useJob';
 import { useNote } from './hooks/useNote';
 import { usePeople } from './hooks/usePeople';
 import { useRoomName } from './hooks/useRoomName';
+import { useUndo } from './hooks/useUndo';
 import { exportSketch } from './lib/exportSketch';
 import { requestGenerate, requestStop } from './lib/generateClient';
 import { budgetUsedPercent, isActive, jobMeter, jobText } from './lib/jobs';
 import { resultButton, viewedAfterLooking } from './lib/resultButton';
 import { readStrokes } from './lib/strokes';
+import { canUndoClear } from './lib/undo';
 import { COLORS, ERASER_SCALE, type Size } from './lib/tools';
 import { joinRoom, type Room } from './sync/room';
 import type { Tool } from './types';
+
+// Before a room is joined: never closed.
+const noSubscription = () => () => {};
+const notClosed = () => null;
 
 export function App() {
   const roomName = useRoomName();
@@ -48,11 +54,15 @@ export function App() {
     room?.awareness.setLocalStateField('user', identity);
   }, [room, identity]);
 
-  // Clear wipes the drawing for everyone in the room and can't be undone yet, so ask first.
+  // Clear wipes the drawing for everyone in the room, so ask first. Whoever cleared can undo it,
+  // unless the drawing is too big to send back (lib/undo.ts).
   const clearCanvas = () => {
     if (!room || room.strokes.length === 0) return;
-    if (window.confirm('Clear the canvas for everyone in this room? This cannot be undone.')) {
+    const undoable = canUndoClear(room.strokes);
+    const question = `Clear the canvas for everyone in this room? ${undoable ? 'You can undo it.' : 'This drawing is too big to undo.'}`;
+    if (window.confirm(question)) {
       room.strokes.delete(0, room.strokes.length);
+      if (!undoable) room.undo.clear();
     }
   };
 
@@ -80,7 +90,10 @@ export function App() {
   // job seen in it, for the Result button's dot.
   const [panelFor, setPanelFor] = useState<Room | null>(null);
   const [viewed, setViewed] = useState<{ room: Room; job: string | null } | null>(null);
-  const panelOpen = room !== null && panelFor === room;
+  // The server closed this room for good (sync/closeReason.ts): RoomClosedNotice covers the stage,
+  // everything under it goes inert (the panel closes), and the top bar's room actions go off.
+  const closed = useSyncExternalStore(room?.subscribeClosed ?? noSubscription, room?.closed ?? notClosed) !== null;
+  const panelOpen = room !== null && panelFor === room && !closed;
   const hasPicture = useHasPicture(room?.images);
   const viewedJob = viewed?.room === room ? viewed.job : null;
   const result = resultButton({
@@ -91,6 +104,9 @@ export function App() {
     viewedJob,
   });
   const lookedAt = viewedAfterLooking(job, viewedJob);
+  // Undo and redo of this tab's own drawing; the keys are off while the panel or the closed-room
+  // notice covers the canvas.
+  const undo = useUndo(room?.undo ?? null, !panelOpen && !closed);
   const openPanel = () => {
     if (!room) return;
     setPanelFor(room);
@@ -157,18 +173,20 @@ export function App() {
     <div className={styles.app}>
       <TopBar
         roomName={roomName}
+        roomMeta={room?.meta ?? null}
         people={people}
         onRename={rename}
         onGenerate={() => void generate()}
         canGenerate={canGenerate}
         result={{ ...result, onOpen: openPanel }}
+        closed={closed}
       />
       <main className={styles.stage}>
         {room ? (
           <>
             {/* Slides aside when the result panel opens (moved, not resized, so the drawing keeps
                 its scale) and sits under an overlay that blocks drawing until the panel closes. */}
-            <div className={styles.workspace} data-shifted={panelOpen} inert={panelOpen}>
+            <div className={styles.workspace} data-shifted={panelOpen} inert={panelOpen || closed}>
               {/* key: a fresh canvas per room, so nothing half-drawn carries over. */}
               <Canvas key={room.name} strokes={room.strokes} awareness={room.awareness} tool={tool} color={color} width={width} />
               <div className={styles.dock}>
@@ -184,6 +202,7 @@ export function App() {
                   onColor={setColor}
                   onSize={setSize}
                   onClear={clearCanvas}
+                  undo={undo}
                 />
               </div>
             </div>

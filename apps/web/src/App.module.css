@@ -18,17 +18,21 @@
 
 /* The canvas and its toolbar. Moving it aside uses a transform: its size stays the same, so the
    canvas (which scales to its own size) keeps its scale.
-   How far it moves: ideally half the panel's width, so the paper sits in the middle of the space
-   the panel leaves; but never so far that the paper's left edge goes off screen. Where there isn't
-   room for both (tablets, most laptops), the panel covers part of the paper instead. The paper's
-   size is worked out the same way Canvas.tsx does it: 4:3, as large as fits in the padded box. */
+   How far it moves: only as far as it takes to clear the panel (on very wide screens there is room
+   beside the paper already, and it doesn't move at all), at most half the panel's width, so the
+   paper sits in the middle of the space the panel leaves; and never so far that the paper's left
+   edge goes off screen. Where there isn't room for both (tablets, most laptops), the panel covers
+   part of the paper instead. The paper's size is worked out the same way Canvas.tsx does it: 4:3,
+   as large as fits in the padded box. The paper is centered, so the space right of it is
+   --paper-left too; the panel needs its width plus its margin and a gap. */
 .workspace {
   --pad-x: var(--space-5);
   --pad-top: var(--space-5);
   --pad-bottom: 104px; /* room for the toolbar */
   --paper-width: min(100cqw - 2 * var(--pad-x), (100cqh - var(--pad-top) - var(--pad-bottom)) * 4 / 3);
   --paper-left: calc(var(--pad-x) + (100cqw - 2 * var(--pad-x) - var(--paper-width)) / 2);
-  --shift: min(var(--result-panel-width) / 2 + var(--space-3), var(--paper-left) - var(--space-4));
+  --needed: calc(var(--result-panel-width) + 2 * var(--space-4) - var(--paper-left));
+  --shift: min(var(--needed), var(--result-panel-width) / 2 + var(--space-3), var(--paper-left) - var(--space-4));
 
   position: absolute;
   inset: 0;

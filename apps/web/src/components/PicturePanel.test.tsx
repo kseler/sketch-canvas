@@ -5,6 +5,13 @@ import * as Y from 'yjs';
 import type { ImageRecord } from '../lib/images';
 import { PicturePanel } from './PicturePanel';
 
+// jsdom has no ResizeObserver; the dot grid uses one to fit the frame (hooks/useElementSize.ts).
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  disconnect() {}
+  unobserve() {}
+};
+
 const ID_A = '11111111-1111-4111-8111-111111111111';
 const ID_B = '22222222-2222-4222-8222-222222222222';
 const picture = (id: string): ImageRecord => ({

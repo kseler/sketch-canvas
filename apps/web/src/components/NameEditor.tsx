@@ -3,10 +3,12 @@ import { useRef, useState } from 'react';
 import { cleanName, hasVisibleText, MAX_NAME_LENGTH } from '../lib/identity';
 import styles from './NameEditor.module.css';
 
-type Props = { name: string; onRename: (name: string) => void };
+// `label`: what is being renamed, for screen readers ("Your name", "Room name").
+type Props = { name: string; onRename: (name: string) => void; label?: string };
 
-// Your own name: a button that turns into a text field. Enter or clicking away saves, Escape cancels.
-export function NameEditor({ name, onRename }: Props) {
+// A name (yours, or the room's): a button that turns into a text field. Enter or clicking away
+// saves, Escape cancels.
+export function NameEditor({ name, onRename, label = 'Your name' }: Props) {
   const [draft, setDraft] = useState<string | null>(null);
   // Some browsers fire blur when the field disappears after Enter or Escape. This makes sure each
   // edit finishes exactly once, so Escape can't turn into a save.
@@ -18,7 +20,7 @@ export function NameEditor({ name, onRename }: Props) {
       setDraft(name);
     };
     return (
-      <button type="button" onClick={edit} title="Click to rename" className={styles.name}>
+      <button type="button" onClick={edit} title="Click to rename" aria-label={`${label}: ${name}. Rename`} className={styles.name}>
         <span className={styles.text}>{name}</span>
         <Pencil size={14} aria-hidden="true" />
       </button>
@@ -39,7 +41,7 @@ export function NameEditor({ name, onRename }: Props) {
       onFocus={(e) => e.target.select()} // typing replaces the old name
       value={draft}
       maxLength={MAX_NAME_LENGTH}
-      aria-label="Your name"
+      aria-label={label}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => finish(true)}
       onKeyDown={(e) => {

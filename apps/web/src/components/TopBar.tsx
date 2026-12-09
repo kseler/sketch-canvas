@@ -1,8 +1,11 @@
 import { Image as ImageIcon, Link2, LoaderCircle, Plus, Sparkles, Spline } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import type * as Y from 'yjs';
 import { goToNewRoom } from '../hooks/useRoomName';
+import { useRoomTitle } from '../hooks/useRoomTitle';
 import { initials } from '../lib/identity';
 import type { Person } from '../lib/people';
+import { renameRoom } from '../lib/roomTitle';
 import { NameEditor } from './NameEditor';
 import { Button } from './ui/Button';
 import { Menu } from './ui/Menu';
@@ -21,16 +24,23 @@ export type ResultButtonState = {
 
 type Props = {
   roomName: string;
+  // Where the room's name is stored (lib/roomTitle.ts); null until the room is joined. Read here,
+  // not in App, so a rename re-renders only this bar.
+  roomMeta: Y.Map<unknown> | null;
   people: Person[];
   onRename: (name: string) => void;
   onGenerate: () => void;
   canGenerate: boolean;
   result: ResultButtonState;
+  // The server closed the room (expired, full...): sharing it, generating, the result and the menu
+  // are off; Create room is the way on (the closed-room notice offers the last picture).
+  closed: boolean;
 };
 
 // The bar across the top: the app, the room and who's in it, sharing, and Generate.
-export function TopBar({ roomName, people, onRename, onGenerate, canGenerate, result }: Props) {
+export function TopBar({ roomName, roomMeta, people, onRename, onGenerate, canGenerate, result, closed }: Props) {
   const me = people.find((p) => p.isMe);
+  const roomTitle = useRoomTitle(roomMeta, roomName);
   return (
     <header className={styles.bar}>
       <div className={styles.group}>
@@ -42,8 +52,8 @@ export function TopBar({ roomName, people, onRename, onGenerate, canGenerate, re
         </div>
         <div className={styles.divider} aria-hidden="true" />
         <div className={styles.room}>
-          <span className={styles.roomName} title="Room id: share the link to invite people">
-            {roomName}
+          <span className={styles.roomName} title={`Room ${roomName}: share the link to invite people`}>
+            {roomTitle}
           </span>
           <span className={styles.online}>
             <span className={styles.onlineDot} aria-hidden="true" />
@@ -53,23 +63,31 @@ export function TopBar({ roomName, people, onRename, onGenerate, canGenerate, re
         <Button onClick={goToNewRoom} aria-label="Create room" title="Create room" className={styles.compact}>
           <Plus size={18} /> <span className={styles.wideOnly}>Create room</span>
         </Button>
-        <CopyLinkButton />
+        <CopyLinkButton disabled={closed} />
       </div>
 
       <div className={styles.group}>
         <Avatars people={people} />
         <div className={styles.divider} aria-hidden="true" />
-        {result.shown && <ResultButton {...result} />}
-        <Button variant="primary" onClick={onGenerate} disabled={!canGenerate} aria-label="Generate" title="Generate" className={styles.iconOnNarrow}>
+        {result.shown && <ResultButton {...result} disabled={closed} />}
+        <Button variant="primary" onClick={onGenerate} disabled={!canGenerate || closed} aria-label="Generate" title="Generate" className={styles.iconOnNarrow}>
           <Sparkles size={18} /> <span className={styles.label}>Generate</span>
         </Button>
-        <Menu label="More">
+        <Menu label="More" disabled={closed}>
           <div className={styles.menuRow}>
             <span className={styles.menuLabel}>Your name</span>
             {me ? <NameEditor name={me.name} onRename={onRename} /> : <span className={styles.faint}>Connecting...</span>}
           </div>
           <div className={styles.menuRow}>
-            <span className={styles.menuLabel}>Room</span>
+            <span className={styles.menuLabel}>Room name</span>
+            {roomMeta ? (
+              <NameEditor name={roomTitle} onRename={(name) => renameRoom(roomMeta, name)} label="Room name" />
+            ) : (
+              <span className={styles.faint}>Connecting...</span>
+            )}
+          </div>
+          <div className={styles.menuRow}>
+            <span className={styles.menuLabel}>Room id</span>
             <code>{roomName}</code>
           </div>
         </Menu>
@@ -80,7 +98,7 @@ export function TopBar({ roomName, people, onRename, onGenerate, canGenerate, re
 
 type CopyState = 'idle' | 'copied' | 'failed';
 
-function CopyLinkButton() {
+function CopyLinkButton({ disabled }: { disabled: boolean }) {
   const [copy, setCopy] = useState<CopyState>('idle');
 
   // Back to "Copy link" after a moment.
@@ -101,7 +119,7 @@ function CopyLinkButton() {
 
   const label = { idle: 'Copy link', copied: 'Copied!', failed: 'Copy it from the address bar' }[copy];
   return (
-    <Button onClick={() => void copyLink()} aria-live="polite" aria-label={label} title={label} className={styles.compact}>
+    <Button onClick={() => void copyLink()} disabled={disabled} aria-live="polite" aria-label={label} title={label} className={styles.compact}>
       <Link2 size={18} /> <span className={copy === 'idle' ? styles.wideOnly : undefined}>{label}</span>
     </Button>
   );
@@ -131,11 +149,12 @@ function Avatars({ people }: { people: Person[] }) {
   );
 }
 
-function ResultButton({ busy, unseen, onOpen }: ResultButtonState) {
+function ResultButton({ busy, unseen, onOpen, disabled }: ResultButtonState & { disabled: boolean }) {
   const label = busy ? 'Generating...' : 'Result';
   return (
     <Button
       onClick={onOpen}
+      disabled={disabled}
       aria-label={unseen ? `${label} (new)` : label}
       title={label}
       className={`${styles.resultButton} ${styles.iconOnNarrow}`}

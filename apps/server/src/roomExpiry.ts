@@ -25,11 +25,16 @@ export const SWEEP_EVERY_MS = 60 * 1000;
 // How long an expired id stays refused.
 export const EXPIRED_KEPT_MS = 24 * 60 * 60 * 1000;
 
+// Why a room expired: an hour without a change, or MAX_AGE_MS old. Its tabs are told which.
+export type ExpiryReason = 'idle' | 'age';
+
 // y-websocket's room documents, each with its open connections.
 type RoomDoc = Y.Doc & { conns: Map<unknown, unknown> };
 
 export type RoomExpiry = {
   isExpired(roomId: string): boolean;
+  // Why the room expired, or null if it hasn't: what a tab coming back is told.
+  expiryReason(roomId: string): ExpiryReason | null;
   // Expires the rooms idle for ROOM_IDLE_MS or older than MAX_AGE_MS. Runs every SWEEP_EVERY_MS (index.ts). Never throws.
   sweep(): void;
 };
@@ -44,8 +49,8 @@ export function createRoomExpiry({
   now = Date.now,
 }: {
   docs: Map<string, RoomDoc>;
-  // Closes one connection with "room expired".
-  close: (conn: unknown) => void;
+  // Closes one connection, saying why the room expired.
+  close: (conn: unknown, why: ExpiryReason) => void;
   // Deletes what the room left on disk and in the cache. A failure is logged, never thrown.
   cleanUp: (roomId: string) => Promise<void>;
   // Rooms with pictures on disk (roomImages.rooms), including ones without a document.
@@ -63,17 +68,17 @@ export function createRoomExpiry({
   // Expired room ids and when they expired, kept for EXPIRED_KEPT_MS: long enough to refuse a tab
   // that was offline (a laptop asleep). After that the id could only start an empty room again, as
   // everything the room had is deleted. Dropping them keeps the list from growing for good.
-  const expired = new Map<string, number>();
+  const expired = new Map<string, { at: number; why: ExpiryReason }>();
 
   function cleanUpLater(roomId: string): void {
     cleanUp(roomId).catch((error: unknown) => logFailure('cleanup', error));
   }
 
-  function expire(roomId: string, doc: RoomDoc, at: number): void {
-    expired.set(roomId, at);
+  function expire(roomId: string, doc: RoomDoc, at: number, why: ExpiryReason): void {
+    expired.set(roomId, { at, why });
     docs.delete(roomId);
     try {
-      for (const conn of doc.conns.keys()) close(conn);
+      for (const conn of doc.conns.keys()) close(conn, why);
     } finally {
       // Also stops the room's presence timer (y-protocols' Awareness listens for this).
       doc.destroy();
@@ -83,9 +88,10 @@ export function createRoomExpiry({
 
   return {
     isExpired: (roomId) => expired.has(roomId),
+    expiryReason: (roomId) => expired.get(roomId)?.why ?? null,
     sweep() {
       const at = now();
-      for (const [roomId, when] of expired) if (at - when >= EXPIRED_KEPT_MS) expired.delete(roomId);
+      for (const [roomId, { at: when }] of expired) if (at - when >= EXPIRED_KEPT_MS) expired.delete(roomId);
       for (const [roomId, doc] of [...docs]) {
         // One room going wrong must not stop the others, or throw out of the timer and stop the
         // server.
@@ -95,8 +101,10 @@ export function createRoomExpiry({
             const started = { opened: at, changed: at };
             clocks.set(doc, started);
             doc.on('update', () => (started.changed = now()));
-          } else if (at - clock.changed >= idleMs || at - clock.opened >= maxAgeMs) {
-            expire(roomId, doc, at);
+          } else if (at - clock.opened >= maxAgeMs) {
+            expire(roomId, doc, at, 'age');
+          } else if (at - clock.changed >= idleMs) {
+            expire(roomId, doc, at, 'idle');
           }
         } catch (error) {
           logFailure('sweep', error);
@@ -111,7 +119,7 @@ export function createRoomExpiry({
         if (since === undefined) unopened.set(roomId, at);
         else if (at - since >= idleMs) {
           unopened.delete(roomId);
-          expired.set(roomId, at);
+          expired.set(roomId, { at, why: 'idle' });
           cleanUpLater(roomId);
         }
       }

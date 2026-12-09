@@ -4,6 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { ResultPanel } from './ResultPanel';
 
+// jsdom has no ResizeObserver; the dot grid uses one to fit the frame (hooks/useElementSize.ts).
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  disconnect() {}
+  unobserve() {}
+};
+
 const props = () => ({
   open: true,
   images: new Y.Doc().getArray<unknown>('images'),
