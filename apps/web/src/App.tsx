@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import styles from './App.module.css';
 import { Canvas } from './components/Canvas';
 import { ResultPanel } from './components/ResultPanel';
@@ -21,6 +21,10 @@ import { canUndoClear } from './lib/undo';
 import { COLORS, ERASER_SCALE, type Size } from './lib/tools';
 import { joinRoom, type Room } from './sync/room';
 import type { Tool } from './types';
+
+// Before a room is joined: never closed.
+const noSubscription = () => () => {};
+const notClosed = () => null;
 
 export function App() {
   const roomName = useRoomName();
@@ -86,7 +90,10 @@ export function App() {
   // job seen in it, for the Result button's dot.
   const [panelFor, setPanelFor] = useState<Room | null>(null);
   const [viewed, setViewed] = useState<{ room: Room; job: string | null } | null>(null);
-  const panelOpen = room !== null && panelFor === room;
+  // The server closed this room for good (sync/closeReason.ts): RoomClosedNotice covers the stage,
+  // everything under it goes inert (the panel closes), and the top bar's room actions go off.
+  const closed = useSyncExternalStore(room?.subscribeClosed ?? noSubscription, room?.closed ?? notClosed) !== null;
+  const panelOpen = room !== null && panelFor === room && !closed;
   const hasPicture = useHasPicture(room?.images);
   const viewedJob = viewed?.room === room ? viewed.job : null;
   const result = resultButton({
@@ -97,8 +104,9 @@ export function App() {
     viewedJob,
   });
   const lookedAt = viewedAfterLooking(job, viewedJob);
-  // Undo and redo of this tab's own drawing; the keys are off while the panel covers the canvas.
-  const undo = useUndo(room?.undo ?? null, !panelOpen);
+  // Undo and redo of this tab's own drawing; the keys are off while the panel or the closed-room
+  // notice covers the canvas.
+  const undo = useUndo(room?.undo ?? null, !panelOpen && !closed);
   const openPanel = () => {
     if (!room) return;
     setPanelFor(room);
@@ -171,13 +179,14 @@ export function App() {
         onGenerate={() => void generate()}
         canGenerate={canGenerate}
         result={{ ...result, onOpen: openPanel }}
+        closed={closed}
       />
       <main className={styles.stage}>
         {room ? (
           <>
             {/* Slides aside when the result panel opens (moved, not resized, so the drawing keeps
                 its scale) and sits under an overlay that blocks drawing until the panel closes. */}
-            <div className={styles.workspace} data-shifted={panelOpen} inert={panelOpen}>
+            <div className={styles.workspace} data-shifted={panelOpen} inert={panelOpen || closed}>
               {/* key: a fresh canvas per room, so nothing half-drawn carries over. */}
               <Canvas key={room.name} strokes={room.strokes} awareness={room.awareness} tool={tool} color={color} width={width} />
               <div className={styles.dock}>

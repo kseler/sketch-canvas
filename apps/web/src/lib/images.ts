@@ -46,6 +46,11 @@ export function readImages(images: Y.Array<unknown>): ImageRecord[] {
 // but the panel must stay fast even if a flood slips through: it never scans the whole array.
 export const LATEST_SCAN = 20;
 
+// The name a downloaded picture gets.
+export function pictureFileName(record: Pick<ImageRecord, 'id'>): string {
+  return `sketch-${record.id.slice(0, 8)}.png`;
+}
+
 // The newest valid picture among the last LATEST_SCAN entries, skipping ids in `skip` (pictures
 // that failed to load). Null if there is none.
 export function latestImage(images: Y.Array<unknown>, skip: ReadonlySet<string> = new Set()): ImageRecord | null {

@@ -18,12 +18,12 @@ export function placeMenu(button: Pick<DOMRect, 'left' | 'right' | 'bottom'>, wi
 }
 
 // A "⋯" button that opens a small panel below it. Closes on a click outside, Escape, or a resize
-// (rather than staying where the button used to be).
-export function Menu({ label, children }: { label: string; children: ReactNode }) {
+// (rather than staying where the button used to be). `disabled` also hides a panel that was open.
+export function Menu({ label, children, disabled = false }: { label: string; children: ReactNode; disabled?: boolean }) {
   const [place, setPlace] = useState<Place | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const open = place !== null;
+  const open = place !== null && !disabled;
 
   useEffect(() => {
     if (!open) return;
@@ -54,10 +54,10 @@ export function Menu({ label, children }: { label: string; children: ReactNode }
 
   return (
     <div ref={root}>
-      <IconButton ref={button} label={label} round aria-expanded={open} onClick={toggle}>
+      <IconButton ref={button} label={label} round aria-expanded={open} onClick={toggle} disabled={disabled}>
         <MoreHorizontal size={20} />
       </IconButton>
-      {place && (
+      {open && place && (
         <div className={styles.panel} role="group" aria-label={label} style={{ top: place.top, left: place.left, width: place.width }}>
           {children}
         </div>
