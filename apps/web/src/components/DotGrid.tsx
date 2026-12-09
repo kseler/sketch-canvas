@@ -1,9 +1,11 @@
+import { useMemo } from 'react';
+import { useElementSize } from '../hooks/useElementSize';
 import styles from './DotGrid.module.css';
 
-// The "generating" picture everyone in the room sees while a job runs: a soft 4:3 card with a
-// grid of accent-purple dots that swell and fade in soft, drifting waves. No steps and no percentage: the
-// server can't know how far the image model is. The animation is in DotGrid.module.css; with
-// reduced motion the dots stay still.
+// The "generating" picture everyone in the room sees while a job runs: the whole picture frame
+// filled with a grid of accent-purple dots that swell and fade in soft, drifting waves. No steps
+// and no percentage: the server can't know how far the image model is. The animation is in
+// DotGrid.module.css; with reduced motion the dots stay still.
 
 const COLUMNS = 16;
 const ROWS = 12;
@@ -16,17 +18,26 @@ function delayFor(x: number, y: number): number {
   return -((wave + 4) / 8) * PERIOD_S;
 }
 
-const DOTS = Array.from({ length: COLUMNS * ROWS }, (_, i) => delayFor(i % COLUMNS, Math.floor(i / COLUMNS)));
+// About square cells across the whole frame (measured with its padding; the dots stay round
+// anyway): COLUMNS across, as many rows as its height holds. ROWS (4:3) until it is measured.
+export function rowsFor(size: { width: number; height: number }): number {
+  if (size.width <= 0 || size.height <= 0) return ROWS;
+  return Math.max(1, Math.round((size.height / size.width) * COLUMNS));
+}
 
 export function DotGrid() {
+  const [ref, size] = useElementSize<HTMLDivElement>();
+  const rows = rowsFor(size);
+  const dots = useMemo(() => Array.from({ length: COLUMNS * rows }, (_, i) => delayFor(i % COLUMNS, Math.floor(i / COLUMNS))), [rows]);
   return (
     <div
+      ref={ref}
       role="status"
       aria-label="Generating the picture"
       className={styles.grid}
-      style={{ gridTemplateColumns: `repeat(${COLUMNS}, 1fr)`, gridTemplateRows: `repeat(${ROWS}, 1fr)` }}
+      style={{ gridTemplateColumns: `repeat(${COLUMNS}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)` }}
     >
-      {DOTS.map((delay, i) => (
+      {dots.map((delay, i) => (
         // Only the delay differs per dot; it shifts each dot's place in the shared swell.
         <span key={i} data-dot="" className={styles.dot} style={{ animationDelay: `${delay.toFixed(2)}s`, animationDuration: `${PERIOD_S}s` }} />
       ))}

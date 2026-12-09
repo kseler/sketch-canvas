@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DotGrid } from './DotGrid';
+import { DotGrid, rowsFor } from './DotGrid';
+
+// jsdom has no ResizeObserver; the dot grid uses one to fit the frame (hooks/useElementSize.ts).
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  disconnect() {}
+  unobserve() {}
+};
 
 afterEach(cleanup);
 
@@ -13,7 +20,13 @@ describe('DotGrid', () => {
     expect(screen.getByRole('status', { name: 'Generating the picture' })).toBeTruthy();
   });
 
-  it('draws a 16 x 12 grid of dots', () => {
+  it('fills a frame of any shape with about square cells, 16 across', () => {
+    expect(rowsFor({ width: 480, height: 360 })).toBe(12);
+    expect(rowsFor({ width: 480, height: 720 })).toBe(24);
+    expect(rowsFor({ width: 480, height: 10 })).toBe(1);
+  });
+
+  it('draws a 16 x 12 grid of dots until the frame is measured', () => {
     render(<DotGrid />);
     expect(document.querySelectorAll('[data-dot]')).toHaveLength(16 * 12);
   });

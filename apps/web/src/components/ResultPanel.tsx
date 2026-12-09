@@ -1,8 +1,8 @@
-import { MoreHorizontal, RotateCw, Sparkles, Square, X } from 'lucide-react';
+import { RotateCw, Sparkles, Square, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type * as Y from 'yjs';
 import { PicturePanel } from './PicturePanel';
-import { Button, IconButton, SOON } from './ui/Button';
+import { Button, IconButton } from './ui/Button';
 import styles from './ResultPanel.module.css';
 
 type Props = {
@@ -25,8 +25,8 @@ type Props = {
 export function ResultPanel({ open, images, busy, status, failed, canRegenerate, onRegenerate, onStop, budgetUsed, onClose }: Props) {
   const closeButton = useRef<HTMLButtonElement>(null);
 
-  // Escape closes it, like the overlay and the ✕, unless something on top (the "⋯" menu, the name
-  // field) already used that Escape.
+  // Escape closes it, like the overlay and the ✕, unless something on top (the top bar's "⋯" menu,
+  // the name field) already used that Escape.
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -52,9 +52,6 @@ export function ResultPanel({ open, images, busy, status, failed, canRegenerate,
       <header className={styles.header}>
         <Sparkles size={26} className={styles.sparkle} aria-hidden="true" />
         <h2 className={styles.title}>Generated result</h2>
-        <IconButton label={`More (${SOON.toLowerCase()})`} round disabled>
-          <MoreHorizontal size={20} />
-        </IconButton>
         <IconButton ref={closeButton} label="Close" round onClick={onClose}>
           <X size={20} />
         </IconButton>

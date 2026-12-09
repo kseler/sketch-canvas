@@ -1,9 +1,10 @@
+/* Fills the picture frame (PicturePanel): its row count follows the frame's shape (DotGrid.tsx). */
 .grid {
   display: grid;
   place-items: center;
+  align-self: stretch;
   width: 100%;
-  aspect-ratio: 4 / 3;
-  padding: 6%;
+  padding: var(--space-4);
   /* The same soft lavender as the picture frame, so the loader sits in the app's palette. */
   background: linear-gradient(135deg, #f1edff 0%, #f6f4fb 60%, #eef3ff 100%);
 }
