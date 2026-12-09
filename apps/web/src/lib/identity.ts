@@ -69,10 +69,15 @@ export function isIdentity(value: unknown): value is IdentityData {
 // name exceeds (even 24 long joined emoji fit).
 const MAX_RAW_NAME_UNITS = MAX_NAME_LENGTH * 16;
 
-// Trimmed and at most MAX_NAME_LENGTH characters, never cutting a character in half, and trimmed
-// again so the cut can't leave a trailing space.
+// Bidi controls reorder the text around them (U+202E shows "abc" as "cba"), so a name could make the
+// top bar read as something else. Other invisible characters stay: ZWJ joins emoji like 👩‍💻.
+const BIDI_CONTROLS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+// Without bidi controls, trimmed and at most MAX_NAME_LENGTH characters, never cutting a character
+// in half, and trimmed again so the cut can't leave a trailing space. Cut first, so even a huge
+// name costs little (and a name that is mostly leading spaces comes out empty).
 export function cleanName(name: string): string {
-  const capped = name.trim().slice(0, MAX_RAW_NAME_UNITS).replace(/[\uD800-\uDBFF]$/, ''); // no half emoji at the cap
+  const capped = name.slice(0, MAX_RAW_NAME_UNITS).replace(BIDI_CONTROLS, '').trim().replace(/[\uD800-\uDBFF]$/, ''); // no half emoji at the cap
   return graphemes(capped).slice(0, MAX_NAME_LENGTH).join('').trim();
 }
 

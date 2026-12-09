@@ -113,6 +113,21 @@ describe('cleanName', () => {
   });
 });
 
+describe('cleanName and bidi controls', () => {
+  it('removes characters that would reorder the text around them', () => {
+    expect(cleanName('\u202Eesoplxe')).toBe('esoplxe');
+    expect(cleanName('a\u2066b\u2069c\u200F')).toBe('abc');
+  });
+
+  it('keeps the joiner inside emoji like 👩‍💻', () => {
+    expect(cleanName('Dev 👩\u200D💻')).toBe('Dev 👩\u200D💻');
+  });
+
+  it('cuts a huge name before trimming it: mostly leading spaces leaves nothing', () => {
+    expect(cleanName(' '.repeat(1_000_000) + 'x')).toBe('');
+  });
+});
+
 describe('hasVisibleText', () => {
   it.each(['Fox', '🦊', ' a ', 'ä'])('is true for %j', (text) => {
     expect(hasVisibleText(text)).toBe(true);
