@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import styles from './App.module.css';
 import { Canvas } from './components/Canvas';
+import { Landing } from './components/Landing';
 import { ResultPanel } from './components/ResultPanel';
 import { RoomClosedNotice } from './components/RoomClosedNotice';
 import { Toolbar } from './components/Toolbar';
@@ -26,8 +27,13 @@ import type { Tool } from './types';
 const noSubscription = () => () => {};
 const notClosed = () => null;
 
+// No room in the URL: the landing page, whose button makes one. Otherwise the room.
 export function App() {
   const roomName = useRoomName();
+  return roomName === null ? <Landing /> : <RoomView roomName={roomName} />;
+}
+
+function RoomView({ roomName }: { roomName: string }) {
   const [joined, setJoined] = useState<Room | null>(null);
   // Right after a room switch, `joined` still holds the old room for one render; ignore it.
   const room = joined?.name === roomName ? joined : null;

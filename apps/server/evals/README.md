@@ -5,8 +5,9 @@ model, and is the low image tier good enough?
 
 ## How it works
 
-21 hand-drawn sketches (800×600 PNGs, the same export the app sends; kept out of the repo, passed
-with `--sketches <folder>`, default `evals/sketches/`, which is gitignored) go through three setups:
+21 hand-drawn sketches (800×600 PNGs, the same export the app sends; kept out of the repo except the
+three shown on the landing page, apps/web/public/showcase; passed with `--sketches <folder>`, default
+`evals/sketches/`, which is gitignored) go through three setups:
 
 | Setup | What happens | Image tier |
 | --- | --- | --- |

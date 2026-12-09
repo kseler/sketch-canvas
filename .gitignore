@@ -9,5 +9,6 @@ cost-log.jsonl
 apps/server/data/
 # Eval pictures (about 40 MB a run); the numbers in each run folder are committed
 apps/server/evals/runs/*/pictures/
-# Eval sketches stay out of the repo (pass --sketches <folder>)
+# Eval sketches stay out of the repo (pass --sketches <folder>); the landing page's three examples
+# are copies in apps/web/public/showcase
 apps/server/evals/sketches/
