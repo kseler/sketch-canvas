@@ -11,7 +11,8 @@ const REASONS: Record<number, RoomClosed> = {
   4003: { message: 'This room has too much data and was closed.', newRoomHelps: true },
   4004: { message: 'The server is full right now. Try again later.', newRoomHelps: false },
   4005: { message: 'Too many new rooms from your network. Try again later.', newRoomHelps: false },
-  4006: { message: 'This room expired: rooms close after an hour without drawing, or after a day.', newRoomHelps: true },
+  4006: { message: 'This room expired after an hour without drawing.', newRoomHelps: true },
+  4007: { message: 'This room closed after 24 hours.', newRoomHelps: true },
 };
 
 // 1009: the server refused a message as too big. A tab whose drawing is bigger than the server

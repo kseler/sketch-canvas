@@ -126,7 +126,7 @@ describe('createRoomExpiry sweep', () => {
     expect(s.expiry.isExpired('idle')).toBe(true);
     expect(s.expiry.isExpired('busy')).toBe(false);
     expect(s.docs.get('busy')).toBe(busy);
-    expect(s.close).toHaveBeenCalledExactlyOnceWith('x');
+    expect(s.close).toHaveBeenCalledExactlyOnceWith('x', 'idle');
     expect(s.cleanUp).toHaveBeenCalledExactlyOnceWith('idle');
   });
 
@@ -171,6 +171,26 @@ describe('createRoomExpiry maximum age', () => {
     s.at(MAX_AGE);
     s.expiry.sweep();
     expect(s.expiry.isExpired('a')).toBe(true);
+    expect(s.expiry.expiryReason('a')).toBe('age');
+  });
+
+  it('tells the tabs why: age for a busy room at its maximum age, idle for an idle one', () => {
+    const busy = roomDoc(['busy-tab']);
+    const s = setup({ busy, quiet: roomDoc(['quiet-tab']) });
+    s.at(0);
+    s.expiry.sweep();
+    for (let t = IDLE / 2; t < MAX_AGE; t += IDLE / 2) {
+      s.at(t);
+      busy.getMap('m').set('k', t);
+      s.expiry.sweep();
+    }
+    s.at(MAX_AGE);
+    s.expiry.sweep();
+    expect(s.close).toHaveBeenCalledWith('quiet-tab', 'idle');
+    expect(s.close).toHaveBeenCalledWith('busy-tab', 'age');
+    expect(s.expiry.expiryReason('quiet')).toBe('idle');
+    expect(s.expiry.expiryReason('busy')).toBe('age');
+    expect(s.expiry.expiryReason('never-there')).toBeNull();
   });
 });
 

@@ -84,6 +84,7 @@ export const CLOSE = {
   serverFull: { code: 4004, reason: 'server full' },
   tooManyNewRooms: { code: 4005, reason: 'too many new rooms' },
   expired: { code: 4006, reason: 'room expired' },
+  tooOld: { code: 4007, reason: 'room too old' },
 } as const;
 
 // Closes with one of our codes, so the tab can say why instead of reconnecting. Nothing more it
@@ -94,13 +95,19 @@ export function closeWith(ws: WebSocket, why: { code: number; reason: string }):
   setTimeout(() => ws.terminate(), 1000).unref();
 }
 
+// The close code for a room that expired: after an idle hour (4006) or at its maximum age (4007).
+export function closeForExpiry(why: 'idle' | 'age'): { code: number; reason: string } {
+  return why === 'age' ? CLOSE.tooOld : CLOSE.expired;
+}
+
 export type SyncOptions = {
   // Pages allowed to open a room connection (the same list as the API's). Without it, any.
   allowedOrigins?: readonly string[];
   // The client's address (clientIp.ts). Default: the socket's.
   clientIp?: (req: IncomingMessage) => string;
-  // Rooms that expired (roomExpiry.ts): refused, so an old tab can't bring the drawing back.
-  isExpired?: (roomId: string) => boolean;
+  // Why a room expired (roomExpiry.ts), or null: an expired room is refused, so an old tab can't
+  // bring the drawing back, and told why.
+  expiryReason?: (roomId: string) => 'idle' | 'age' | null;
   limits?: Partial<SyncLimits>;
 };
 
@@ -340,7 +347,8 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
         ws.terminate();
         return;
       }
-      if (options.isExpired?.(roomId)) return closeWith(ws, CLOSE.expired);
+      const expiredWhy = options.expiryReason?.(roomId);
+      if (expiredWhy) return closeWith(ws, closeForExpiry(expiredWhy));
       const isNew = !docs.has(roomId);
       if (isNew && docs.size >= limits.maxRooms) return closeWith(ws, CLOSE.serverFull);
       if ((docs.get(roomId)?.conns.size ?? 0) >= limits.perRoom) return closeWith(ws, CLOSE.roomFull);
