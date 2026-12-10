@@ -66,9 +66,14 @@ const SMALL_BODY_BYTES = 4_096;
 const smallBody = bodyLimit({ maxSize: SMALL_BODY_BYTES, onError: (c) => c.json({ error: 'Request too large.' }, 413) });
 
 // The page may load only our own files, talk only to our own server (fetch and the room's
-// WebSocket: 'self' covers wss:// on the same host) and can't be framed by another site.
+// WebSocket: 'self' covers wss:// on the same host) and can't be framed by another site. The one
+// exception is Cloudflare Turnstile (botCheck.ts): its script, and the frame it shows its checkbox
+// in, come from Cloudflare (what Cloudflare's docs ask for).
+const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
 const PAGE_CSP = {
   defaultSrc: ["'self'"],
+  scriptSrc: ["'self'", TURNSTILE_ORIGIN],
+  frameSrc: [TURNSTILE_ORIGIN],
   connectSrc: ["'self'"],
   imgSrc: ["'self'", 'data:', 'blob:'],
   objectSrc: ["'none'"],

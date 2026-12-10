@@ -5,7 +5,8 @@
 // How: it opens connections one after another, each claiming a different address. The server
 // allows 60 connection attempts per address a minute. If the proxy puts our real address in the
 // header, attempt 61 is refused ("too many connections"); if our made-up addresses got through,
-// every attempt is accepted.
+// every attempt goes on as before. With bot checks on, each attempt is refused as "room not open"
+// (the made-up room has no room pass), but only after it was counted, so the test works the same.
 // Cost: none. Your own address can't open rooms for about a minute afterwards, and the test room
 // expires after an hour.
 //
@@ -44,14 +45,15 @@ async function main(): Promise<void> {
       console.log(`Safe: refused at attempt ${n}, so the server saw one address for all of them.`);
       return;
     }
-    if (result !== 'accepted') {
+    // Joined, or refused for having no room pass (bot checks on): either way the attempt counted.
+    if (result !== 'accepted' && result !== CLOSE.notVerified.code) {
       console.log(`Inconclusive: attempt ${n} ended with ${String(result)}. Wait a minute and run it again.`);
       process.exitCode = 1;
       return;
     }
   }
-  console.log(`NOT SAFE: all ${attempts} attempts were accepted, so the made-up addresses got through.`);
-  console.log('Do not share the link yet; see docs/deploy.md.');
+  console.log(`NOT SAFE: none of the ${attempts} attempts hit the limit, so the made-up addresses got through.`);
+  console.log('Do not share the link yet: the per-address limits would not hold.');
   process.exitCode = 1;
 }
 

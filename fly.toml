@@ -1,4 +1,4 @@
-# Fly.io app config. Deploy steps: docs/deploy.md.
+# Fly.io app config, for `fly deploy`.
 #
 # Exactly one machine, always on: the rooms, the result cache and today's budget live in that one
 # server's memory, so a second machine would split rooms and double the daily caps, and a stopped
@@ -21,7 +21,15 @@ primary_region = "fra" # pick the region nearest your players: `fly platform reg
   NODE_OPTIONS = "--max-old-space-size=768"
   # The page's own address: the API and the room server accept only this origin.
   ALLOWED_ORIGINS = "https://sketch-canvas.fly.dev" # change with the app name
-  # Keys are secrets, never here: fly secrets set ANTHROPIC_API_KEY=... (docs/deploy.md).
+  # Keys are secrets, never here: fly secrets set ANTHROPIC_API_KEY=... IMAGE_API_KEY=... So are both
+  # Turnstile keys (the site key is public, but the server needs both or neither: one command sets them).
+
+# Fly reads the server's /metrics page (apps/server/src/telemetry.ts) from inside its private network
+# and charts it at https://fly-metrics.net. Port 9091 must never be listed in a service below: it
+# would make the page public.
+[metrics]
+  port = 9091
+  path = "/metrics"
 
 [[mounts]]
   source = "sketch_data"

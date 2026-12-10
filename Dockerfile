@@ -1,5 +1,5 @@
 # The deployed app: one Node process that serves the web page, the API and the shared rooms.
-# Fly builds this image on its own builders during `fly deploy` (see docs/deploy.md).
+# Fly builds this image on its own builders during `fly deploy`.
 
 ARG NODE_VERSION=26
 ARG PNPM_VERSION=12.6.0
