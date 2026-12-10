@@ -13,6 +13,10 @@ import { syncServerUrl } from './serverUrl';
 // it has no history and disappears when the person leaves.
 export type Awareness = WebsocketProvider['awareness'];
 
+// The connection, as the top bar shows it: 'connecting' until the room has synced once, 'online'
+// while connected and synced, 'reconnecting' after that until it is back and synced again.
+export type Connection = 'connecting' | 'online' | 'reconnecting';
+
 export type Room = {
   name: string;
   doc: Y.Doc;
@@ -30,6 +34,8 @@ export type Room = {
   // reconnecting. `subscribeClosed` is for useSyncExternalStore.
   closed: () => RoomClosed | null;
   subscribeClosed: (listener: () => void) => () => void;
+  // How the connection is (see Connection). `subscribeClosed` also tells about its changes.
+  connection: () => Connection;
   destroy: () => void;
 };
 
@@ -55,10 +61,20 @@ export function joinRoom(name: string): Room {
   // tell the screen why.
   let closed: RoomClosed | null = null;
   const listeners = new Set<() => void>();
+  let connection: Connection = 'connecting';
+  const refreshConnection = () => {
+    const next: Connection = provider.wsconnected && provider.synced ? 'online' : connection === 'connecting' ? 'connecting' : 'reconnecting';
+    if (next === connection) return;
+    connection = next;
+    listeners.forEach((listener) => listener());
+  };
+  provider.on('sync', refreshConnection);
+
   // Connection problems the server can't see: never reached, or lost again and again.
   let connected = false;
   let drops = 0;
   provider.on('status', ({ status }) => {
+    refreshConnection();
     if (status !== 'connected') return;
     connected = true;
     drops = 0;
@@ -95,6 +111,7 @@ export function joinRoom(name: string): Room {
     meta,
     undo,
     closed: () => closed,
+    connection: () => connection,
     subscribeClosed: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);

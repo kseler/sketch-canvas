@@ -8,6 +8,8 @@ const { reportProblem, FakeProvider } = vi.hoisted(() => {
     handlers = new Map<string, Array<(arg: never) => void>>();
     awareness = {};
     shouldConnect = true;
+    wsconnected = false;
+    synced = false;
     disconnect = vi.fn();
     destroy = vi.fn();
     constructor(..._args: unknown[]) {
@@ -142,5 +144,54 @@ describe('joinRoom: server closes still work', () => {
     expect(FakeProvider.last.shouldConnect).toBe(false);
     await Promise.resolve();
     expect(FakeProvider.last.disconnect).toHaveBeenCalled();
+  });
+});
+
+describe('joinRoom: connection', () => {
+  const provider = () => FakeProvider.last;
+  const online = () => {
+    provider().wsconnected = true;
+    provider().emit('status', { status: 'connected' });
+    provider().synced = true;
+    provider().emit('sync', true);
+  };
+  const offline = () => {
+    provider().wsconnected = false;
+    provider().synced = false;
+    provider().emit('status', { status: 'disconnected' });
+  };
+
+  it('is connecting until the first sync, even once the socket is open', () => {
+    join();
+    expect(room?.connection()).toBe('connecting');
+    provider().wsconnected = true;
+    provider().emit('status', { status: 'connected' });
+    expect(room?.connection()).toBe('connecting');
+    provider().synced = true;
+    provider().emit('sync', true);
+    expect(room?.connection()).toBe('online');
+  });
+
+  it('goes reconnecting when the connection drops, and online again only once synced again', () => {
+    join();
+    online();
+    offline();
+    expect(room?.connection()).toBe('reconnecting');
+    provider().wsconnected = true;
+    provider().emit('status', { status: 'connected' });
+    expect(room?.connection()).toBe('reconnecting');
+    provider().synced = true;
+    provider().emit('sync', true);
+    expect(room?.connection()).toBe('online');
+  });
+
+  it('tells subscribers about each change, and only about changes', () => {
+    join();
+    const listener = vi.fn();
+    room?.subscribeClosed(listener);
+    online();
+    offline();
+    offline();
+    expect(listener).toHaveBeenCalledTimes(2);
   });
 });

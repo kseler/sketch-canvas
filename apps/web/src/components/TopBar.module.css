@@ -82,6 +82,11 @@
   background: var(--online);
 }
 
+/* Not connected: a grey dot instead of the green one (the text says which). */
+.onlineDot:not([data-connection='online']) {
+  background: var(--text-muted);
+}
+
 .avatars {
   display: flex;
 }
