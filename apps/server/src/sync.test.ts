@@ -239,6 +239,16 @@ describe('limits', () => {
     expect(await accepted(await open(p, room()))).toBe(true);
   });
 
+  it('creates a new room only for a connection with a pass, and lets anyone join it once it exists', async () => {
+    const name = room();
+    // As index.ts does: the pass comes in the URL's query.
+    const p = await start({ newRoomAllowed: (_id, req) => new URL(req.url ?? '/', 'http://room').searchParams.get('pass') === 'ok' });
+    expect(await closeCode(await open(p, name))).toBe(CLOSE.notVerified.code);
+    expect(docs.has(name)).toBe(false);
+    expect(await accepted(await open(p, `${name}?pass=ok`))).toBe(true);
+    expect(await accepted(await open(p, name))).toBe(true); // joining an open room needs no pass
+  });
+
   it('closes a connection past the people limit with "room full", and lets one in when someone leaves', async () => {
     const p = await start({ limits: { perRoom: 2 } });
     const name = room();

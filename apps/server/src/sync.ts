@@ -85,6 +85,7 @@ export const CLOSE = {
   tooManyNewRooms: { code: 4005, reason: 'too many new rooms' },
   expired: { code: 4006, reason: 'room expired' },
   tooOld: { code: 4007, reason: 'room too old' },
+  notVerified: { code: 4008, reason: 'room not open' },
 } as const;
 
 // Closes with one of our codes, so the tab can say why instead of reconnecting. Nothing more it
@@ -108,6 +109,9 @@ export type SyncOptions = {
   // Why a room expired (roomExpiry.ts), or null: an expired room is refused, so an old tab can't
   // bring the drawing back, and told why.
   expiryReason?: (roomId: string) => 'idle' | 'age' | null;
+  // Whether this connection may create the room (it isn't in memory yet): with bot checks on, only
+  // with a valid room pass (botCheck.ts). Without it, anyone may, within the other limits.
+  newRoomAllowed?: (roomId: string, req: IncomingMessage) => boolean;
   limits?: Partial<SyncLimits>;
 };
 
@@ -350,6 +354,7 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
       const expiredWhy = options.expiryReason?.(roomId);
       if (expiredWhy) return closeWith(ws, closeForExpiry(expiredWhy));
       const isNew = !docs.has(roomId);
+      if (isNew && options.newRoomAllowed && !options.newRoomAllowed(roomId, req)) return closeWith(ws, CLOSE.notVerified);
       if (isNew && docs.size >= limits.maxRooms) return closeWith(ws, CLOSE.serverFull);
       if ((docs.get(roomId)?.conns.size ?? 0) >= limits.perRoom) return closeWith(ws, CLOSE.roomFull);
       const fromIp = perIp.get(ip) ?? 0;

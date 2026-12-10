@@ -172,6 +172,10 @@ attachYjsSync(
     allowedOrigins,
     clientIp: (req) => clientIpOf(ipHeader, req.headers, req.socket.remoteAddress),
     expiryReason: (roomId) => expiry.expiryReason(roomId),
+    // With bot checks on, only a tab holding the room's pass (from POST /api/rooms) creates it.
+    newRoomAllowed: botCheck
+      ? (roomId, req) => botCheck.check.roomPassValid(new URL(req.url ?? '/', 'http://room').searchParams.get('pass'), roomId)
+      : undefined,
   },
 );
 
