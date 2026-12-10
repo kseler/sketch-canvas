@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { SKETCH_BRIEF_JSON_SCHEMA, SketchBrief } from './brief';
+import type { z } from 'zod';
+import { CONTACT_DETAILS_MESSAGE, SKETCH_BRIEF_JSON_SCHEMA, SketchBrief } from './brief';
 import { NotBilledError, type CostTracker } from './cost';
 import { estimateTextUsd, imageInputTokens, textCostUsd, type TextModel } from './pricing';
 
@@ -34,7 +35,11 @@ export type SketchImage = { base64: string; width: number; height: number };
 // `invalid`: any other stop reason, or an answer that failed validation. No automatic retry: it
 // would pay again for what is most likely the same answer. The player clicking Generate again is
 // the retry, and it goes through the budget like any call.
-export type BriefOutcome = { ok: true; brief: SketchBrief } | { ok: false; reason: 'refused' | 'truncated' | 'invalid' };
+// `detail`: which check failed, e.g. "subject: contact details" or "not json", for the trace and the
+// log. Built from our own words only, never from the model's answer, so it can't carry what the
+// player drew or wrote.
+export type BriefFailure = { ok: false; reason: 'refused' | 'truncated' | 'invalid'; detail: string };
+export type BriefOutcome = { ok: true; brief: SketchBrief } | BriefFailure;
 
 // The one API method we use, so tests can pass a fake instead of the real client.
 export type BriefClient = {
@@ -79,20 +84,47 @@ export function isNotBilled(error: unknown): number | null {
 
 // Reads the model's reply into a brief, or says why there is none. Never throws.
 export function readBrief(message: Pick<Anthropic.Message, 'stop_reason' | 'content'>): BriefOutcome {
-  if (message.stop_reason === 'refusal') return { ok: false, reason: 'refused' };
+  if (message.stop_reason === 'refusal') return { ok: false, reason: 'refused', detail: 'stopped: refusal' };
   if (message.stop_reason === 'max_tokens' || message.stop_reason === 'model_context_window_exceeded') {
-    return { ok: false, reason: 'truncated' };
+    return { ok: false, reason: 'truncated', detail: `stopped: ${stopName(message.stop_reason)}` };
   }
-  if (message.stop_reason !== 'end_turn') return { ok: false, reason: 'invalid' };
+  if (message.stop_reason !== 'end_turn') return { ok: false, reason: 'invalid', detail: `stopped: ${stopName(message.stop_reason)}` };
   const text = message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('');
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
-    return { ok: false, reason: 'invalid' };
+    return { ok: false, reason: 'invalid', detail: 'not json' };
   }
   const parsed = SketchBrief.safeParse(json);
-  return parsed.success ? { ok: true, brief: parsed.data } : { ok: false, reason: 'invalid' };
+  return parsed.success ? { ok: true, brief: parsed.data } : { ok: false, reason: 'invalid', detail: issueDetail(parsed.error.issues[0]) };
+}
+
+// The API's stop reasons we know, in words ("max_tokens" → "max tokens"). Anything else is "other",
+// so no text from outside can get into the detail.
+const STOP_NAMES = new Set(['end_turn', 'max_tokens', 'stop_sequence', 'tool_use', 'pause_turn', 'refusal', 'model_context_window_exceeded']);
+function stopName(reason: unknown): string {
+  if (reason === null || reason === undefined) return 'none';
+  return typeof reason === 'string' && STOP_NAMES.has(reason) ? reason.replaceAll('_', ' ') : 'other';
+}
+
+const BRIEF_FIELDS = new Set(Object.keys(SketchBrief.shape));
+const CHECKS: Record<string, string> = {
+  too_big: 'too long',
+  too_small: 'too short',
+  invalid_type: 'missing or wrong type',
+  invalid_format: 'bad format',
+};
+
+// The first failed check of a brief as "<field>: <check>". The field is one of ours (or "brief" for
+// the whole answer), the check one of the words above; the model's text is never used. A new kind
+// of check in brief.ts shows as "failed check" until it gets a word here.
+function issueDetail(issue: z.core.$ZodIssue | undefined): string {
+  if (!issue) return 'brief: failed check';
+  const first = issue.path[0];
+  const field = typeof first === 'string' && BRIEF_FIELDS.has(first) ? first : 'brief';
+  const check = issue.code === 'custom' ? (issue.message === CONTACT_DETAILS_MESSAGE ? 'contact details' : 'failed check') : (CHECKS[issue.code] ?? 'failed check');
+  return `${field}: ${check}`;
 }
 
 // `signal`: the job's Stop (generate.ts). It cuts the call off; see PaidCallInfo.signal.

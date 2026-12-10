@@ -461,17 +461,25 @@ describe('POST /api/generate job outcomes', () => {
 
   it('does not make a picture when the brief failed', async () => {
     const makePicture = vi.fn<MakePicture>(async () => RECORD);
-    await run({ describeSketch: describing({ ok: false, reason: 'refused' }), makePicture });
+    await run({ describeSketch: describing({ ok: false, reason: 'refused', detail: 'test' }), makePicture });
     expect(makePicture).not.toHaveBeenCalled();
   });
 
   it.each(['refused', 'truncated', 'invalid'] as const)('fails the job with a fixed message when the brief is %s', async (reason) => {
-    expect(await errorOf({ describeSketch: describing({ ok: false, reason }) })).toMatch(/AI/);
+    expect(await errorOf({ describeSketch: describing({ ok: false, reason, detail: 'test' }) })).toMatch(/AI/);
+  });
+
+  it('logs which brief check failed, while the player still gets only the fixed message', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const message = await errorOf({ describeSketch: describing({ ok: false, reason: 'invalid', detail: 'subject: contact details' }) });
+    expect(warn).toHaveBeenCalledWith('generate: no brief (invalid, subject: contact details) room=room-1');
+    expect(message).not.toContain('contact');
+    warn.mockRestore();
   });
 
   it('gives the same wording for truncated and invalid, so a player learns nothing about which', async () => {
-    const a = await errorOf({ describeSketch: describing({ ok: false, reason: 'truncated' }) });
-    const b = await errorOf({ describeSketch: describing({ ok: false, reason: 'invalid' }) });
+    const a = await errorOf({ describeSketch: describing({ ok: false, reason: 'truncated', detail: 'test' }) });
+    const b = await errorOf({ describeSketch: describing({ ok: false, reason: 'invalid', detail: 'test' }) });
     expect(a).toBe(b);
   });
 
@@ -540,7 +548,7 @@ describe('POST /api/generate job outcomes', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const cases: Array<Partial<AppOptions>> = [
       { describeSketch: describing({ ok: true, brief: FAKE_BRIEF }) },
-      { describeSketch: describing({ ok: false, reason: 'refused' }) },
+      { describeSketch: describing({ ok: false, reason: 'refused', detail: 'test' }) },
       { describeSketch: failing(new BudgetExceededError('room')) },
       { describeSketch: failing(new Error('boom')) },
       { describeSketch: () => { throw new Error('thrown before a promise'); } },
@@ -1107,7 +1115,7 @@ describe('result cache', () => {
   });
 
   it.each([
-    ['the brief was refused', { describeSketch: async (): Promise<BriefOutcome> => ({ ok: false, reason: 'refused' }) }],
+    ['the brief was refused', { describeSketch: async (): Promise<BriefOutcome> => ({ ok: false, reason: 'refused', detail: 'test' }) }],
     ['the picture step failed', { makePicture: (): Promise<ImageRecord> => Promise.reject(new ContentFlaggedError()) }],
   ])('caches nothing when %s', async (_label, options) => {
     const s = setup(options);
@@ -1224,7 +1232,7 @@ describe('cost meter', () => {
   });
 
   it('counts what a failed job already paid for', async () => {
-    const s = await setup({ brief: { ok: false, reason: 'invalid' } });
+    const s = await setup({ brief: { ok: false, reason: 'invalid', detail: 'test' } });
     const { outcome, meter } = await s.generate();
     expect(outcome.status).toBe('failed');
     expect(meter).toMatchObject({ usd: 0.0002, inputTokens: 1557, outputTokens: 150, roomSpentUsd: 0.0002 });
@@ -1443,7 +1451,7 @@ describe('telemetry: how jobs end', () => {
     ['truncated', 'brief-unusable'],
     ['invalid', 'brief-unusable'],
   ] as const)('counts a brief that is %s as %s', async (why, label) => {
-    expect(await jobEvents({ describeSketch: async () => ({ ok: false, reason: why }) })).toEqual([['job', label, 'room-1']]);
+    expect(await jobEvents({ describeSketch: async () => ({ ok: false, reason: why, detail: 'test' }) })).toEqual([['job', label, 'room-1']]);
   });
 
   it('counts a job past its deadline as job-timeout, once, and logs the failure once when the work fails late', async () => {
