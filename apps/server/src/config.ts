@@ -49,3 +49,14 @@ export function readAllowedOrigins(env: Record<string, string | undefined>): str
     return origin;
   });
 }
+
+// On Fly (the public site) these must be set, or the server refuses to start: without them the
+// bot checks would be off, or every visitor would share one address's limits. A missing
+// `fly secrets set` then shows as a failed deploy instead of a quietly weaker site.
+const REQUIRED_ON_FLY = ['CLIENT_IP_HEADER', 'TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY'] as const;
+
+export function checkFlySetup(env: Record<string, string | undefined>): void {
+  if (!env.FLY_APP_NAME) return;
+  const missing = REQUIRED_ON_FLY.filter((name) => !env[name]?.trim());
+  if (missing.length > 0) throw new Error(`Not set on Fly: ${missing.join(', ')}. See fly.toml and the deploy notes.`);
+}

@@ -9,7 +9,7 @@ import { docs, getYDoc } from 'y-websocket/bin/utils';
 import { createApp } from './app';
 import { createBotCheck, hostnamesOf, readBotCheckConfig } from './botCheck';
 import { clientIpOf, readClientIpHeader } from './clientIp';
-import { readAllowedOrigins, readBudgetLimits } from './config';
+import { checkFlySetup, readAllowedOrigins, readBudgetLimits } from './config';
 import { createCostTracker } from './cost';
 import { BRIEF_MODEL, createDescribeSketchForKey } from './describeSketch';
 import { createPictureCallsForKey, DEV_IMAGE_TIER, IMAGE_MODEL } from './generateImage';
@@ -34,6 +34,8 @@ try {
   if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 }
 
+// On Fly, refuse to start without the settings the public site needs (config.ts).
+checkFlySetup(process.env);
 const PORT = Number(process.env.PORT ?? 1234);
 // Read before anything starts, so a bad value stops the server at once (telemetry.ts).
 const metricsPort = readMetricsPort(process.env);
@@ -142,15 +144,12 @@ if (imageKey) {
 // Client addresses for the per-address limits: from the proxy's header when CLIENT_IP_HEADER says
 // we're behind one (fly-client-ip on Fly.io), otherwise the socket's own address.
 const ipHeader = readClientIpHeader(process.env);
-// On Fly every request comes from Fly's proxy: without the header, the whole site would share one
-// address's limits (10 connections, 20 pictures an hour).
-if (process.env.FLY_APP_NAME && !ipHeader) console.warn('CLIENT_IP_HEADER is not set on Fly: set it to fly-client-ip.');
+// On Fly every request comes from Fly's proxy, so the header is required there (checkFlySetup).
 const allowedOrigins = readAllowedOrigins(process.env);
 // Turnstile bot checks for new rooms and Generate (botCheck.ts): on when both keys are set.
 const botConfig = readBotCheckConfig(process.env);
 const botCheck = botConfig ? { siteKey: botConfig.siteKey, check: createBotCheck({ secret: botConfig.secret, hostnames: hostnamesOf(allowedOrigins) }) } : undefined;
 console.log(`bot checks: ${botCheck ? `Turnstile on, for ${hostnamesOf(allowedOrigins).join(', ')}` : 'off'}`);
-if (process.env.FLY_APP_NAME && !botCheck) console.warn('TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY are not set on Fly: no bot checks.');
 // The result cache (resultCache.ts), made here so an expired room's entries can be dropped.
 const cache: ResultCache = new Map();
 // Rooms idle for an hour are closed and deleted (roomExpiry.ts).
