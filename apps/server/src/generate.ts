@@ -12,6 +12,7 @@ import { decodeBase64, readPngInfo } from './png';
 import { resultKey, type CachedResult, type ResultCache } from './resultCache';
 import { MAX_TOKEN_LENGTH, type BotCheck } from './botCheck';
 import { ROOM_ID } from './roomId';
+import { RoomGoneError } from './roomImages';
 import { emptyJobCost, measureJobCost, type JobCost } from './jobCost';
 import type { JobMeter, JobOutcome, RoomJobs } from './roomJobs';
 import type { RoomLocks } from './roomLocks';
@@ -146,6 +147,8 @@ function failureFor(error: unknown): Failure {
   if (error instanceof JobTimeoutError) return failed('job-timeout', 'The AI took too long. Try again.');
   if (error instanceof InvalidImageError) return failed('broken-picture', 'The picture came back broken. Try again.');
   if (error instanceof PictureStorageError) return failed('storage', 'The picture was made but could not be saved. Try again.');
+  // Nobody sees this message (the room is gone); the reason is for /metrics.
+  if (error instanceof RoomGoneError) return failed('room-closed', 'This room closed before the picture was ready.');
   // The provider's own rate limit (429) or overload (529): busy, worth another try soon.
   if (error instanceof NotBilledError && (error.status === 429 || error.status === 529)) {
     return failed('ai-busy', 'The AI service is busy. Try again in a minute.');
@@ -203,6 +206,7 @@ export function createGenerateRoute({
   ipLimit = IP_LIMIT,
   botCheck,
   telemetry = NO_TELEMETRY,
+  shutdown,
 }: {
   locks: RoomLocks;
   jobs: RoomJobs;
@@ -231,10 +235,17 @@ export function createGenerateRoute({
   botCheck?: BotCheck;
   // Counts refused requests and how jobs end, for /metrics (telemetry.ts).
   telemetry?: Telemetry;
+  // Fires when the server is stopping (a deploy, a restart): every running job is stopped, so its
+  // cut-off paid call logs its estimate (paidCall) and today's total survives the restart; new
+  // requests are refused.
+  shutdown?: AbortSignal;
 }) {
   let running = 0;
   // Running jobs by stop code. A job is in here from its start until it ends, however it ends.
   const stops = new Map<string, AbortController>();
+  shutdown?.addEventListener('abort', () => {
+    for (const controller of stops.values()) controller.abort(new JobStoppedError());
+  }, { once: true });
   // Rooms whose last job ended less than roomCooldownMs ago. Each entry removes itself.
   const cooling = new Set<string>();
   // Start times of the accepted requests per address, within the last day.
@@ -422,6 +433,7 @@ export function createGenerateRoute({
       if (botCheck && !(await botCheck.verify(parsed.data.turnstile ?? '', 'generate', clientIp?.(c)))) {
         return refuse(c, 'bot-check', 403, 'Could not confirm you are human. Try again.', roomId);
       }
+      if (shutdown?.aborted) return refuse(c, 'shutting-down', 503, 'The server is restarting. Try again in a minute.', roomId);
       if (running >= limits.maxRunningJobs) return refuse(c, 'server-busy', 503, 'The server is busy. Try again in a minute.', roomId);
       // Generate is for a room someone is drawing in. A made-up room id would otherwise buy
       // pictures nobody sees (and dodge the per-room cap by inventing rooms).

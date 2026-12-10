@@ -37,6 +37,8 @@ try {
 // On Fly, refuse to start without the settings the public site needs (config.ts).
 checkFlySetup(process.env);
 const PORT = Number(process.env.PORT ?? 1234);
+// How long a stopping server waits for the cost log lines of the jobs it stopped. Fly allows 5 s.
+const SHUTDOWN_WAIT_MS = 1_000;
 // Read before anything starts, so a bad value stops the server at once (telemetry.ts).
 const metricsPort = readMetricsPort(process.env);
 
@@ -65,13 +67,20 @@ if (tracingConfig) {
   if ('agent' in tracingConfig.destination && process.env.LANGSMITH_PROJECT) {
     console.warn('tracing: LANGSMITH_PROJECT is ignored because LANGSMITH_AGENT_ID is set.');
   }
-  // Send the last traces before stopping (at most 5 s), then stop as before: `once` removed this
-  // handler, so raising the signal again ends the process the default way (same exit code).
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(signal, () => {
-      void tracing.flush().finally(() => process.kill(process.pid, signal));
-    });
-  }
+}
+
+// Stopping (a deploy, a restart, Ctrl+C): stop the running Generate jobs, so each cut-off paid call
+// logs its estimate and today's total survives the restart (generate.ts), wait a moment for those
+// log lines, send the last traces (at most 5 s), then stop as before: `once` removed this handler,
+// so raising the signal again ends the process the default way (same exit code).
+const shutdown = new AbortController();
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    shutdown.abort();
+    void new Promise((resolve) => setTimeout(resolve, SHUTDOWN_WAIT_MS))
+      .then(() => tracing.flush(3_000)) // 1 s + 3 s: inside Fly's 5 s before it kills the machine
+      .finally(() => process.kill(process.pid, signal));
+  });
 }
 
 // Rebuild today's spending from the log before taking any request, so a restart doesn't reset
@@ -118,11 +127,12 @@ for (const name of ['ANTHROPIC_LOG', 'OPENAI_LOG']) {
 // empty the rooms' picture panels. Read before the server takes connections.
 const roomImages = createRoomImages({
   getDoc: getYDoc,
+  isOpen: (roomId) => docs.has(roomId),
   logPath: path.join(DATA_DIR, 'room-images.jsonl'),
 });
 const pictures = await roomImages.load();
 console.log(`pictures: ${pictures.loaded} known` + (pictures.skipped > 0 ? `; skipped ${pictures.skipped} unreadable log line(s)` : ''));
-const jobs = createRoomJobs({ getDoc: getYDoc });
+const jobs = createRoomJobs({ getDoc: getYDoc, isOpen: (roomId) => docs.has(roomId) });
 
 // The image step needs the OpenAI key (IMAGE_API_KEY, Images + Moderations). Without it, Generate
 // stops after the brief. The API host is pinned like Anthropic's; SDK retries are off per call.
@@ -176,6 +186,7 @@ const app = createApp({
   roomSpend: (roomId) => ({ spentUsd: costs.spentUsd(roomId), budgetUsd: limits.roomDailyUsd }),
   botCheck,
   telemetry,
+  shutdown: shutdown.signal,
   // @hono/node-server puts Node's request in c.env.incoming.
   clientIp: (c) =>
     clientIpOf(ipHeader, Object.fromEntries(c.req.raw.headers), (c.env as { incoming?: IncomingMessage } | undefined)?.incoming?.socket.remoteAddress),

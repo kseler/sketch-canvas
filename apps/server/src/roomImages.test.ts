@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
-import { createRoomImages, IMAGES_ARRAY, KEPT_PER_ROOM, type ImageRecord } from './roomImages';
+import { createRoomImages, IMAGES_ARRAY, KEPT_PER_ROOM, RoomGoneError, type ImageRecord } from './roomImages';
 
 const uuid = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const record = (n: number): ImageRecord => ({
@@ -336,5 +336,36 @@ describe('createRoomImages forget', () => {
     expect(await forgetting).toEqual([uuid(1)]);
     await adding;
     expect(await readFile(logPath, 'utf8')).toBe(line('room-2', record(2)) + line('room-2', record(3)));
+  });
+});
+
+describe('createRoomImages when the room closed', () => {
+  it('refuses a picture for a closed room without creating its document or writing a log line', async () => {
+    const s = server();
+    const rooms = createRoomImages({ getDoc: s.getDoc, logPath, isOpen: () => false });
+    await expect(rooms.add('room-1', record(1))).rejects.toBeInstanceOf(RoomGoneError);
+    expect(s.getDoc).not.toHaveBeenCalled();
+    await expect(readFile(logPath, 'utf8')).rejects.toThrow();
+    expect(rooms.rooms()).toEqual([]);
+  });
+
+  it('drops the line again when the room closes while it is being written', async () => {
+    const s = server();
+    let open = true;
+    const rooms = createRoomImages({ getDoc: s.getDoc, logPath, isOpen: () => open });
+    await rooms.add('room-2', record(2)); // another room's line stays
+    const adding = rooms.add('room-1', record(1));
+    open = false; // the room expires during the append
+    await expect(adding).rejects.toBeInstanceOf(RoomGoneError);
+    const log = await readFile(logPath, 'utf8');
+    expect(log).not.toContain('room-1');
+    expect(log).toContain('room-2');
+  });
+
+  it('has no latest picture for a closed room, and does not create its document to say so', () => {
+    const s = server();
+    const rooms = createRoomImages({ getDoc: s.getDoc, logPath, isOpen: () => false });
+    expect(rooms.latestId('room-1')).toBe(null);
+    expect(s.getDoc).not.toHaveBeenCalled();
   });
 });

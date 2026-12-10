@@ -12,7 +12,7 @@ import { ImageBlockedError, InvalidImageError } from './generateImage';
 import { ContentFlaggedError, ModerationUnavailableError } from './moderation';
 import { PictureStorageError, type MakePicture } from './picture';
 import type { ResultCache } from './resultCache';
-import type { ImageRecord } from './roomImages';
+import { RoomGoneError, type ImageRecord } from './roomImages';
 import type { JobMeter, JobOutcome, RoomJobs } from './roomJobs';
 import { createCostTracker, type CostTracker } from './cost';
 import { addToJobCost } from './jobCost';
@@ -1463,6 +1463,7 @@ describe('telemetry: how jobs end', () => {
     ['moderation-unavailable', undefined, async () => { throw new ModerationUnavailableError(); }],
     ['broken-picture', undefined, async () => { throw new InvalidImageError(); }],
     ['storage', undefined, async () => { throw new PictureStorageError({ cause: new Error('x') }); }],
+    ['room-closed', undefined, async () => { throw new RoomGoneError(); }],
   ] satisfies Array<[string, (() => Promise<never>) | undefined, (() => Promise<never>) | undefined]>)('counts a failed job as %s and makes no picture', async (reason, describeFails, pictureFails) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1696,6 +1697,41 @@ describe('telemetry: unhandled errors', () => {
     expect((await a.request('/api/boom')).status).toBe(500);
     expect(events).toEqual([['server_error', undefined, undefined]]);
     vi.restoreAllMocks();
+  });
+});
+
+describe('POST /api/generate when the server is stopping', () => {
+  const send = (a: ReturnType<typeof createApp>) =>
+    a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(validBody) });
+
+  it('stops every running job, cutting off its paid call, and ends it as stopped', async () => {
+    const shutdown = new AbortController();
+    const j = fakeJobs();
+    let callSignal: AbortSignal | undefined;
+    // A brief that waits until its call is cut off, like a paid call in flight.
+    const describeSketch: AppOptions['describeSketch'] = ({ signal }) =>
+      new Promise((_resolve, reject) => {
+        callSignal = signal;
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    const a = testApp({ describeSketch, jobs: j.jobs, shutdown: shutdown.signal });
+    expect((await send(a)).status).toBe(202);
+    await vi.waitFor(() => expect(callSignal).toBeDefined());
+    shutdown.abort();
+    await j.settled();
+    expect(callSignal?.aborted).toBe(true);
+    expect(j.finished[0]?.outcome).toEqual({ status: 'stopped' });
+  });
+
+  it('refuses new requests once stopping, with 503 and no job', async () => {
+    const shutdown = new AbortController();
+    const j = fakeJobs();
+    const a = testApp({ describeSketch: fakeDescribe, jobs: j.jobs, shutdown: shutdown.signal });
+    shutdown.abort();
+    const res = await send(a);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'The server is restarting. Try again in a minute.' });
+    expect(j.started).toEqual([]);
   });
 });
 

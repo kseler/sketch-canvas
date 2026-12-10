@@ -7,7 +7,7 @@ const BRIEF: SketchBrief = { subject: 'a cat', style: 'flat', mood: 'calm', pale
 const T0 = new Date('2026-11-25T10:00:00.000Z');
 const T1 = new Date('2026-11-25T10:00:09.000Z');
 
-function setup() {
+function setup(isOpen?: (roomId: string) => boolean) {
   const docs = new Map<string, Y.Doc>();
   const getDoc = (roomId: string) => {
     const doc = docs.get(roomId) ?? new Y.Doc();
@@ -16,9 +16,9 @@ function setup() {
   };
   let n = 0;
   let clock = T0;
-  const jobs = createRoomJobs({ getDoc, newId: () => `job-${++n}`, now: () => clock });
+  const jobs = createRoomJobs({ getDoc, newId: () => `job-${++n}`, now: () => clock, ...(isOpen ? { isOpen } : {}) });
   const job = (roomId: string) => getDoc(roomId).getMap<unknown>(JOB_MAP).get(JOB_KEY) as JobRecord | undefined;
-  return { jobs, getDoc, job, tick: () => (clock = T1) };
+  return { jobs, getDoc, docs, job, tick: () => (clock = T1) };
 }
 
 // A write from a peer: any transaction origin other than the server's.
@@ -200,5 +200,17 @@ describe('createRoomJobs failure reasons', () => {
     s.jobs.finish('room-1', s.jobs.start('room-1'), { status: 'failed', error: 'x', reason: 'storage' }, meter);
     expect(s.job('room-1')).toMatchObject({ status: 'failed', meter });
     expect(s.job('room-1')).not.toHaveProperty('reason');
+  });
+});
+
+describe('createRoomJobs when the room closed', () => {
+  it('writes nothing for a job that ends after its room closed, and does not create the room again', () => {
+    let open = true;
+    const s = setup(() => open);
+    const id = s.jobs.start('room-1');
+    s.docs.delete('room-1'); // expired: y-websocket's doc is gone
+    open = false;
+    s.jobs.finish('room-1', id, { status: 'stopped' });
+    expect(s.docs.has('room-1')).toBe(false);
   });
 });

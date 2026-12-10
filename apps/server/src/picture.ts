@@ -2,7 +2,7 @@ import type { SketchBrief } from './brief';
 import { DEV_IMAGE_TIER, type GenerateImage } from './generateImage';
 import { buildImagePrompt } from './imagePrompt';
 import type { ImageStore } from './imageStore';
-import type { ImageRecord, RoomImages } from './roomImages';
+import { RoomGoneError, type ImageRecord, type RoomImages } from './roomImages';
 
 // From a checked brief to a picture on everyone's canvas, in order:
 // prompt (free) → moderation (free, fails closed) → image (paid, through paidCall) → stored on our
@@ -44,14 +44,24 @@ export function createMakePicture(deps: {
     signal?.throwIfAborted();
     try {
       const { id, url } = await deps.store.save(picture.png);
-      // Stopped while saving: the file stays on disk (picture cleanup is still to do), but nobody
-      // gets it.
-      signal?.throwIfAborted();
-      const record: ImageRecord = { kind: 'image', id, url, ...area, createdAt: now().toISOString() };
-      await deps.rooms.add(roomId, record);
-      return record;
+      try {
+        // Stopped while saving: nobody gets it.
+        signal?.throwIfAborted();
+        const record: ImageRecord = { kind: 'image', id, url, ...area, createdAt: now().toISOString() };
+        await deps.rooms.add(roomId, record);
+        return record;
+      } catch (error) {
+        // Stopped, the room closed, or the log write failed: the file has no log line, so nothing
+        // would ever serve or delete it. Delete it now (a failed delete changes nothing else).
+        try {
+          await deps.store.remove(id);
+        } catch {
+          // Nothing more to do: the original error is what the job reports.
+        }
+        throw error;
+      }
     } catch (error) {
-      if (signal?.aborted) throw error; // stopped, not a storage problem
+      if (signal?.aborted || error instanceof RoomGoneError) throw error; // not a storage problem
       throw new PictureStorageError({ cause: error });
     }
   };
