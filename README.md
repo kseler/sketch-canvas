@@ -7,7 +7,11 @@ becomes the prompt for an image model. Everyone in the room sees the picture.
 Built as an AI engineering project: structured outputs, context engineering, cost control, evals
 and guardrails.
 
-Live: <!-- LIVE_LINK: add https://<name>.fly.dev after the first deploy --> coming soon
+**Live: [sketch-canvas.fly.dev](https://sketch-canvas.fly.dev)**: start a room and share its link to draw together.
+
+<!-- Screenshot: the landing page (purple, example cards, a brush stroke or two visible). Save as
+     docs/screenshots/landing.png. -->
+![Sketch Canvas landing page with example sketches and their pictures](docs/screenshots/landing.png)
 
 <!-- Screenshot 1: the app with a blank canvas (top bar, toolbar, empty paper). Save as
      docs/screenshots/canvas.png. -->
