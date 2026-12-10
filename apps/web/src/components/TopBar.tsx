@@ -82,10 +82,10 @@ export function TopBar({ roomName, roomMeta, people, onRename, onGenerate, canGe
       <div className={styles.group}>
         <Avatars people={people} />
         <div className={styles.divider} aria-hidden="true" />
-        {result.shown && <ResultButton {...result} disabled={closed} />}
-        <Button variant="primary" onClick={onGenerate} disabled={!canGenerate || closed} aria-label="Generate" title="Generate" className={styles.iconOnNarrow}>
-          <Sparkles size={18} /> <span className={styles.label}>Generate</span>
-        </Button>
+        {/* On phones these two move to the bottom toolbar (App passes them to Toolbar). */}
+        <div className={styles.actions}>
+          <GenerateActions result={result} onGenerate={onGenerate} canGenerate={canGenerate} closed={closed} />
+        </div>
         <Menu label="More" disabled={closed}>
           <div className={styles.menuRow}>
             <span className={styles.menuLabel}>Your name</span>
@@ -159,6 +159,23 @@ function Avatars({ people }: { people: Person[] }) {
         </span>
       )}
     </div>
+  );
+}
+
+// Result and Generate. In the top bar on wider screens, in the bottom toolbar on phones.
+export function GenerateActions({
+  result,
+  onGenerate,
+  canGenerate,
+  closed,
+}: Pick<Props, 'result' | 'onGenerate' | 'canGenerate' | 'closed'>) {
+  return (
+    <>
+      {result.shown && <ResultButton {...result} disabled={closed} />}
+      <Button variant="primary" onClick={onGenerate} disabled={!canGenerate || closed} aria-label="Generate" title="Generate" className={styles.iconOnNarrow}>
+        <Sparkles size={18} /> <span className={styles.label}>Generate</span>
+      </Button>
+    </>
   );
 }
 

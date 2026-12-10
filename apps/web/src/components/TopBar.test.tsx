@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Connection } from '../sync/room';
-import { TopBar } from './TopBar';
+import { GenerateActions, TopBar } from './TopBar';
 
 afterEach(cleanup);
 
@@ -68,5 +68,23 @@ describe('TopBar connection', () => {
     bar(true, false, 'reconnecting');
     expect(screen.getByText('0 online')).toBeTruthy();
     expect(screen.getByRole('status').textContent).toBe('');
+  });
+});
+
+describe('GenerateActions (in the top bar, and in the toolbar on phones)', () => {
+  const result = (shown: boolean) => ({ shown, busy: false, unseen: false, onOpen: () => {} });
+
+  it('shows Generate, and Result only once there is one', () => {
+    const { rerender } = render(<GenerateActions result={result(false)} onGenerate={() => {}} canGenerate closed={false} />);
+    expect(screen.queryByRole('button', { name: 'Result' })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Generate' }).disabled).toBe(false);
+    rerender(<GenerateActions result={result(true)} onGenerate={() => {}} canGenerate closed={false} />);
+    expect(screen.getByRole('button', { name: 'Result' })).toBeTruthy();
+  });
+
+  it('turns both off in a closed room', () => {
+    render(<GenerateActions result={result(true)} onGenerate={() => {}} canGenerate closed />);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Generate' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Result' }).disabled).toBe(true);
   });
 });

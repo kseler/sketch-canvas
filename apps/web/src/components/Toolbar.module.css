@@ -17,6 +17,11 @@
   gap: var(--space-1);
 }
 
+/* Clear and fullscreen, with the divider between them: the same spacing as the bar's own. */
+.canvasActions {
+  gap: var(--space-2);
+}
+
 .separator {
   width: 1px;
   height: 28px;
@@ -123,6 +128,10 @@
   .separator {
     margin: 0;
   }
+
+  .canvasActions {
+    gap: var(--space-1);
+  }
 }
 
 /* Tablets and narrower: leave out the tools that don't work yet, so the bar fits on one line. */
@@ -132,13 +141,114 @@
   }
 }
 
-/* Phones: the bar wraps to two rows; without dividers no row ends on a stray line. */
+/* Only on phones (below). */
+.phoneActions,
+.rowLine {
+  display: none;
+}
+
+/* Phones: a sheet across the bottom, edge to edge, in three rows split by lines:
+   the colors; pen and eraser, the line size, undo and redo (spaced apart); clear and fullscreen left, Result and Generate
+   right. The buttons keep their own shapes; the sheet loses its rounded ends (it has no ends). */
 @media (max-width: 480px) {
+  .bar {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas:
+      'colors colors colors'
+      'line1 line1 line1'
+      'tools size history'
+      'line2 line2 line2'
+      'canvas . actions';
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    width: 100%;
+    box-sizing: border-box;
+    padding: var(--space-3) var(--space-4);
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    box-shadow: none;
+  }
+
   .separator {
     display: none;
   }
 
-  .bar {
+  /* The toolbar's own buttons, 44px like the rest of the sheet. `.bar` in front: the rule for
+     narrower windows above (`.bar button`) would otherwise keep them at 34px. Result and Generate
+     size themselves (TopBar's styles). */
+  .bar .tools button,
+  .bar .history button,
+  .bar .canvasActions button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .colors {
+    grid-area: colors;
+    justify-content: space-between;
+  }
+
+  .swatch {
+    width: 30px;
+    height: 30px;
+    margin: 0;
+  }
+
+  .tools {
+    grid-area: tools;
     gap: var(--space-2);
+  }
+
+  /* Its own width, centered between pen/eraser and undo/redo, with space on both sides. */
+  .stepper {
+    grid-area: size;
+    justify-self: center;
+  }
+
+  .bar .stepper button {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* Its own width, at the right edge (the column is as wide as Result + Generate below). */
+  .history {
+    grid-area: history;
+    justify-self: end;
+    gap: var(--space-2);
+  }
+
+  .canvasActions {
+    grid-area: canvas;
+    gap: var(--space-2);
+  }
+
+  /* The same size as in the top bar (a rule for narrower windows above shrinks every bar button). */
+  .bar .phoneActions button {
+    height: 44px;
+    min-width: 44px;
+  }
+
+  .phoneActions {
+    grid-area: actions;
+    justify-self: end;
+    display: flex;
+    gap: var(--space-2);
+  }
+
+  .rowLine {
+    display: block;
+    height: 1px;
+    margin: 0 calc(-1 * var(--space-4));
+    background: var(--border);
+  }
+
+  .lineAfterColors {
+    grid-area: line1;
+  }
+
+  .lineAfterTools {
+    grid-area: line2;
   }
 }

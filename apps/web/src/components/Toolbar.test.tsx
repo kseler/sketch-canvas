@@ -90,3 +90,28 @@ describe('Toolbar', () => {
     expect((screen.getByRole<HTMLButtonElement>('button', { name: 'Redo' })).disabled).toBe(true);
   });
 });
+
+describe('Toolbar on phones: Result and Generate', () => {
+  const base = {
+    tool: 'pen' as Tool,
+    color: '#111111',
+    size: 4 as Size,
+    onTool: vi.fn(),
+    onColor: vi.fn(),
+    onSize: vi.fn(),
+    onClear: vi.fn(),
+    undo: { canUndo: false, canRedo: false, undo: vi.fn(), redo: vi.fn() },
+  };
+
+  it('shows the actions it is given (TopBar hides its own copy on phones)', () => {
+    const onGenerate = vi.fn();
+    render(<Toolbar {...base} actions={<button onClick={onGenerate}>Generate</button>} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Generate' }));
+    expect(onGenerate).toHaveBeenCalled();
+  });
+
+  it('shows no actions when none are given', () => {
+    render(<Toolbar {...base} />);
+    expect(screen.queryByRole('button', { name: 'Generate' })).toBeNull();
+  });
+});

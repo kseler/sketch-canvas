@@ -227,14 +227,26 @@
   }
 }
 
-/* Phones: two rows. The room on the first; on the second, the avatars left and the actions right. */
+/* Result and Generate: part of the bar's row on wider screens. */
+.actions {
+  display: contents;
+}
+
+/* Phones: one row (the app, the room, new room, copy link, who's here, the menu); Result and
+   Generate move to the bottom toolbar. */
 @media (max-width: 480px) {
-  .group:last-child {
-    width: 100%;
-    justify-content: flex-end;
+  .actions {
+    display: none;
   }
 
-  .avatars {
-    margin-right: auto;
+  .bar {
+    flex-wrap: nowrap;
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .group {
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+    min-width: 0;
   }
 }

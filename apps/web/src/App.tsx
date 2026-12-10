@@ -5,7 +5,7 @@ import { Landing } from './components/Landing';
 import { ResultPanel } from './components/ResultPanel';
 import { RoomClosedNotice } from './components/RoomClosedNotice';
 import { Toolbar } from './components/Toolbar';
-import { TopBar } from './components/TopBar';
+import { GenerateActions, TopBar } from './components/TopBar';
 import { useHasPicture } from './hooks/useHasPicture';
 import { useIdentity } from './hooks/useIdentity';
 import { useJob } from './hooks/useJob';
@@ -224,6 +224,7 @@ function RoomView({ roomName }: { roomName: string }) {
                   onSize={setSize}
                   onClear={clearCanvas}
                   undo={undo}
+                  actions={<GenerateActions result={{ ...result, onOpen: openPanel }} onGenerate={() => void generate()} canGenerate={canGenerate} closed={closed} />}
                 />
               </div>
             </div>
