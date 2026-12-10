@@ -29,6 +29,15 @@ export function appendIfFar(points: number[], p: Point, minDistance: number): nu
   return Math.hypot(p.x - last.x, p.y - last.y) >= minDistance ? [...points, p.x, p.y] : points;
 }
 
+// A tap (press and release without moving) leaves one point. A line needs two, and browsers draw
+// nothing for a line of zero length, so the second point goes a hair to the right: the round line
+// caps then draw a dot.
+export const DOT_LENGTH = 0.01;
+export function asDrawable(points: number[]): number[] {
+  const [x, y] = points;
+  return points.length === 2 && x !== undefined && y !== undefined ? [x, y, x + DOT_LENGTH, y] : points;
+}
+
 // The filter may have dropped the pointer's final position; add it back so the stroke ends
 // exactly where the pen lifted.
 export function withFinalPoint(points: number[], final: Point | null): number[] {

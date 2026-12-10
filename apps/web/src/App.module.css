@@ -94,3 +94,31 @@
     transform: none;
   }
 }
+
+/* Phones: the toolbar is a sheet across the bottom (Toolbar.module.css), in the page's flow under the
+   canvas, so the canvas gets exactly the space left above it. Messages float just above the sheet. */
+@media (max-width: 480px) {
+  .workspace {
+    --pad-x: var(--space-3);
+    --pad-top: var(--space-3);
+    --pad-bottom: var(--space-3);
+  }
+
+  .dock {
+    position: relative;
+    left: auto;
+    bottom: auto;
+    width: auto;
+    max-width: none;
+    margin: var(--pad-bottom) calc(-1 * var(--pad-x)) calc(-1 * var(--pad-bottom));
+    transform: none;
+  }
+
+  .toast {
+    position: absolute;
+    bottom: calc(100% + var(--space-3));
+    left: 50%;
+    max-width: calc(100% - 2 * var(--space-4));
+    transform: translateX(-50%);
+  }
+}

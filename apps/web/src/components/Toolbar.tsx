@@ -12,7 +12,7 @@ import {
   Type,
   Undo2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useFullscreen } from '../hooks/useFullscreen';
 import type { UndoState } from '../hooks/useUndo';
 import { COLOR_NAMES, COLORS, SIZES, stepSize, type Size } from '../lib/tools';
@@ -29,13 +29,17 @@ type Props = {
   onSize: (size: Size) => void;
   onClear: () => void;
   undo: UndoState;
+  // Result and Generate (TopBar's GenerateActions): shown here only on phones, where the top bar
+  // has no room for them.
+  actions?: ReactNode;
 };
 
 const ICON = 20;
 
 // The floating bar under the canvas. Text, rectangle and arrow are in the design but not built yet:
-// shown, disabled, and left out on narrow windows.
-export function Toolbar({ tool, color, size, onTool, onColor, onSize, onClear, undo }: Props) {
+// shown, disabled, and left out on narrow windows. On phones it is a sheet across the bottom in three
+// rows: colors; tools, line size, undo and redo; clear, fullscreen, and Result and Generate.
+export function Toolbar({ tool, color, size, onTool, onColor, onSize, onClear, undo, actions }: Props) {
   const fullscreen = useFullscreen();
   // Picking a color means you want to draw, so it switches back to the pen.
   const pickColor = (c: string) => {
@@ -48,7 +52,7 @@ export function Toolbar({ tool, color, size, onTool, onColor, onSize, onClear, u
 
   return (
     <div className={styles.bar} role="toolbar" aria-label="Drawing tools">
-      <div className={styles.group}>
+      <div className={`${styles.group} ${styles.tools}`}>
         <IconButton label="Pen" aria-pressed={tool === 'pen'} onClick={() => onTool('pen')}>
           <Pencil size={ICON} />
         </IconButton>
@@ -82,7 +86,7 @@ export function Toolbar({ tool, color, size, onTool, onColor, onSize, onClear, u
 
       <div className={styles.separator} aria-hidden="true" />
 
-      <div className={styles.group} role="group" aria-label="Colors">
+      <div className={`${styles.group} ${styles.colors}`} role="group" aria-label="Colors">
         {COLORS.map((c) => {
           const selected = tool === 'pen' && c === color;
           return (
@@ -122,7 +126,7 @@ export function Toolbar({ tool, color, size, onTool, onColor, onSize, onClear, u
 
       <div className={styles.separator} aria-hidden="true" />
 
-      <div className={styles.group}>
+      <div className={`${styles.group} ${styles.history}`}>
         <IconButton label="Undo" title="Undo (Ctrl+Z)" onClick={undo.undo} disabled={!undo.canUndo}>
           <Undo2 size={ICON} />
         </IconButton>
@@ -133,21 +137,24 @@ export function Toolbar({ tool, color, size, onTool, onColor, onSize, onClear, u
 
       <div className={styles.separator} aria-hidden="true" />
 
-      <div className={styles.group}>
+      <div className={`${styles.group} ${styles.canvasActions}`}>
         <IconButton label="Clear the canvas" onClick={onClear}>
           <Trash2 size={ICON} />
         </IconButton>
+        <div className={styles.separator} aria-hidden="true" />
+        <IconButton
+          label={fullscreen.fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          onClick={fullscreen.toggle}
+          disabled={!fullscreen.supported}
+        >
+          {fullscreen.fullscreen ? <Minimize size={ICON} /> : <Maximize size={ICON} />}
+        </IconButton>
       </div>
 
-      <div className={styles.separator} aria-hidden="true" />
-
-      <IconButton
-        label={fullscreen.fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-        onClick={fullscreen.toggle}
-        disabled={!fullscreen.supported}
-      >
-        {fullscreen.fullscreen ? <Minimize size={ICON} /> : <Maximize size={ICON} />}
-      </IconButton>
+      {actions && <div className={styles.phoneActions}>{actions}</div>}
+      {/* The lines between the rows on phones. */}
+      <div className={`${styles.rowLine} ${styles.lineAfterColors}`} aria-hidden="true" />
+      <div className={`${styles.rowLine} ${styles.lineAfterTools}`} aria-hidden="true" />
     </div>
   );
 }

@@ -5,7 +5,7 @@ import { Landing } from './components/Landing';
 import { ResultPanel } from './components/ResultPanel';
 import { RoomClosedNotice } from './components/RoomClosedNotice';
 import { Toolbar } from './components/Toolbar';
-import { TopBar } from './components/TopBar';
+import { GenerateActions, TopBar } from './components/TopBar';
 import { useHasPicture } from './hooks/useHasPicture';
 import { useIdentity } from './hooks/useIdentity';
 import { useJob } from './hooks/useJob';
@@ -21,12 +21,13 @@ import { resultButton, viewedAfterLooking } from './lib/resultButton';
 import { readStrokes } from './lib/strokes';
 import { canUndoClear } from './lib/undo';
 import { COLORS, ERASER_SCALE, type Size } from './lib/tools';
-import { joinRoom, type Room } from './sync/room';
+import { joinRoom, type Connection, type Room } from './sync/room';
 import type { Tool } from './types';
 
 // Before a room is joined: never closed.
 const noSubscription = () => () => {};
 const notClosed = () => null;
+const notJoined = (): Connection => 'connecting';
 
 // No room in the URL: the landing page, whose button makes one. Otherwise the room.
 export function App() {
@@ -100,6 +101,10 @@ function RoomView({ roomName }: { roomName: string }) {
   // The server closed this room for good (sync/closeReason.ts): RoomClosedNotice covers the stage,
   // everything under it goes inert (the panel closes), and the top bar's room actions go off.
   const closed = useSyncExternalStore(room?.subscribeClosed ?? noSubscription, room?.closed ?? notClosed) !== null;
+  // Generate waits until the room is connected and synced: before the first sync this tab doesn't
+  // have the drawing yet ("Draw something first" would be wrong), and offline the job's result
+  // couldn't reach it.
+  const connection = useSyncExternalStore(room?.subscribeClosed ?? noSubscription, room?.connection ?? notJoined);
   const panelOpen = room !== null && panelFor === room && !closed;
   const hasPicture = useHasPicture(room?.images);
   const viewedJob = viewed?.room === room ? viewed.job : null;
@@ -171,7 +176,7 @@ function RoomView({ roomName }: { roomName: string }) {
     }
   };
 
-  const canGenerate = room !== null && !sending && !generating;
+  const canGenerate = room !== null && connection === 'online' && !sending && !generating;
   // Only whoever started the running job can stop it. The shared status then says "Stopped."
   const stopCode = generating && room && mine?.room === room && mine.id === job?.id ? mine.stopCode : '';
   const stop = async () => {
@@ -195,6 +200,7 @@ function RoomView({ roomName }: { roomName: string }) {
         canGenerate={canGenerate}
         result={{ ...result, onOpen: openPanel }}
         closed={closed}
+        connection={connection}
       />
       <main className={styles.stage}>
         {room ? (
@@ -218,6 +224,7 @@ function RoomView({ roomName }: { roomName: string }) {
                   onSize={setSize}
                   onClear={clearCanvas}
                   undo={undo}
+                  actions={<GenerateActions result={{ ...result, onOpen: openPanel }} onGenerate={() => void generate()} canGenerate={canGenerate} closed={closed} />}
                 />
               </div>
             </div>

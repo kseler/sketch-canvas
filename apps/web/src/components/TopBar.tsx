@@ -6,6 +6,7 @@ import { useRoomTitle } from '../hooks/useRoomTitle';
 import { initials } from '../lib/identity';
 import type { Person } from '../lib/people';
 import { renameRoom } from '../lib/roomTitle';
+import type { Connection } from '../sync/room';
 import { NameEditor } from './NameEditor';
 import { Button } from './ui/Button';
 import { Menu } from './ui/Menu';
@@ -35,10 +36,17 @@ type Props = {
   // The server closed the room (expired, full...): sharing it, generating, the result and the menu
   // are off; Create room is the way on (the closed-room notice offers the last picture).
   closed: boolean;
+  // Not 'online': the bar says so instead of the head count, so nobody draws alone without knowing.
+  connection: Connection;
+};
+
+const CONNECTION_TEXT: Record<Exclude<Connection, 'online'>, string> = {
+  connecting: 'Connecting...',
+  reconnecting: 'Reconnecting...',
 };
 
 // The bar across the top: the app, the room and who's in it, sharing, and Generate.
-export function TopBar({ roomName, roomMeta, people, onRename, onGenerate, canGenerate, result, closed }: Props) {
+export function TopBar({ roomName, roomMeta, people, onRename, onGenerate, canGenerate, result, closed, connection }: Props) {
   const me = people.find((p) => p.isMe);
   const roomTitle = useRoomTitle(roomMeta, roomName);
   const newRoom = useNewRoom();
@@ -58,8 +66,11 @@ export function TopBar({ roomName, roomMeta, people, onRename, onGenerate, canGe
             {roomTitle}
           </span>
           <span className={styles.online}>
-            <span className={styles.onlineDot} aria-hidden="true" />
-            {people.length} online
+            <span className={styles.onlineDot} data-connection={closed ? 'online' : connection} aria-hidden="true" />
+            {closed || connection === 'online' ? `${people.length} online` : null}
+            {/* Only the connection text is announced (when it drops and while it is back to
+                connecting), not every join or leave. */}
+            <span role="status">{closed || connection === 'online' ? '' : CONNECTION_TEXT[connection]}</span>
           </span>
         </div>
         <Button onClick={newRoom.start} disabled={newRoom.starting} aria-label={createLabel} title={createLabel} className={styles.compact}>
@@ -71,10 +82,10 @@ export function TopBar({ roomName, roomMeta, people, onRename, onGenerate, canGe
       <div className={styles.group}>
         <Avatars people={people} />
         <div className={styles.divider} aria-hidden="true" />
-        {result.shown && <ResultButton {...result} disabled={closed} />}
-        <Button variant="primary" onClick={onGenerate} disabled={!canGenerate || closed} aria-label="Generate" title="Generate" className={styles.iconOnNarrow}>
-          <Sparkles size={18} /> <span className={styles.label}>Generate</span>
-        </Button>
+        {/* On phones these two move to the bottom toolbar (App passes them to Toolbar). */}
+        <div className={styles.actions}>
+          <GenerateActions result={result} onGenerate={onGenerate} canGenerate={canGenerate} closed={closed} />
+        </div>
         <Menu label="More" disabled={closed}>
           <div className={styles.menuRow}>
             <span className={styles.menuLabel}>Your name</span>
@@ -148,6 +159,23 @@ function Avatars({ people }: { people: Person[] }) {
         </span>
       )}
     </div>
+  );
+}
+
+// Result and Generate. In the top bar on wider screens, in the bottom toolbar on phones.
+export function GenerateActions({
+  result,
+  onGenerate,
+  canGenerate,
+  closed,
+}: Pick<Props, 'result' | 'onGenerate' | 'canGenerate' | 'closed'>) {
+  return (
+    <>
+      {result.shown && <ResultButton {...result} disabled={closed} />}
+      <Button variant="primary" onClick={onGenerate} disabled={!canGenerate || closed} aria-label="Generate" title="Generate" className={styles.iconOnNarrow}>
+        <Sparkles size={18} /> <span className={styles.label}>Generate</span>
+      </Button>
+    </>
   );
 }
 

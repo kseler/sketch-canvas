@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appendIfFar, isPoint, MIN_POINT_DISTANCE, minDistanceFor, withFinalPoint } from './points';
+import { appendIfFar, asDrawable, DOT_LENGTH, isPoint, MIN_POINT_DISTANCE, minDistanceFor, withFinalPoint } from './points';
 
 // A valid cursor position; each test breaks exactly one thing, so a failure points at one rule.
 const valid = { x: 10, y: 20 };
@@ -110,5 +110,19 @@ describe('withFinalPoint', () => {
     const points = [0, 0];
     withFinalPoint(points, { x: 1, y: 1 });
     expect(points).toEqual([0, 0]);
+  });
+});
+
+describe('asDrawable', () => {
+  it('turns a single point (a tap) into a tiny line, since browsers draw nothing for a zero-length one', () => {
+    expect(asDrawable([5, 7])).toEqual([5, 7, 5 + DOT_LENGTH, 7]);
+  });
+
+  it.each([
+    ['an empty list', []],
+    ['two points', [1, 2, 3, 4]],
+    ['three points', [1, 2, 3, 4, 5, 6]],
+  ])('returns %s unchanged (the same array)', (_label, points) => {
+    expect(asDrawable(points)).toBe(points);
   });
 });
