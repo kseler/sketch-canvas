@@ -267,6 +267,78 @@ describe('createRoomExpiry rooms with pictures but no document (after a restart)
   });
 });
 
+describe('createRoomExpiry onExpired', () => {
+  function withCallback(rooms: Record<string, ReturnType<typeof roomDoc>>, onExpired: (why: 'idle' | 'age') => void) {
+    const docs = new Map(Object.entries(rooms));
+    let time = 0;
+    const close = vi.fn();
+    const cleanUp = vi.fn(async (_roomId: string) => {});
+    const expiry = createRoomExpiry({ docs, close, cleanUp, idleMs: IDLE, maxAgeMs: MAX_AGE, now: () => time, onExpired });
+    return { docs, close, cleanUp, expiry, at: (t: number) => (time = t) };
+  }
+
+  it('is told "idle" once for a room that went idle, and nothing for rooms that are still in use', () => {
+    const onExpired = vi.fn();
+    const s = withCallback({ idle: roomDoc(), busy: roomDoc() }, onExpired);
+    s.expiry.sweep();
+    s.at(IDLE - 1);
+    s.docs.get('busy')?.getArray('strokes').push([1]);
+    s.at(IDLE);
+    s.expiry.sweep();
+    s.at(IDLE + 1);
+    s.expiry.sweep();
+    expect(onExpired.mock.calls).toEqual([['idle']]);
+  });
+
+  it('is told "age" for a room that reached its maximum age, even though it is busy', () => {
+    const onExpired = vi.fn();
+    const doc = roomDoc(['tab']);
+    const s = withCallback({ a: doc }, onExpired);
+    s.expiry.sweep();
+    for (let t = IDLE / 2; t < MAX_AGE; t += IDLE / 2) {
+      s.at(t);
+      doc.getArray('strokes').push([t]);
+    }
+    s.at(MAX_AGE);
+    s.expiry.sweep();
+    expect(onExpired.mock.calls).toEqual([['age']]);
+  });
+
+  it('is told after the room is closed, destroyed and cleaned up', () => {
+    const order: string[] = [];
+    const doc = roomDoc(['tab']);
+    doc.on('destroy', () => order.push('destroyed'));
+    const s = withCallback({ a: doc }, () => order.push(`told, closed ${s.close.mock.calls.length}x, cleaned ${s.cleanUp.mock.calls.length}x`));
+    s.close.mockImplementation(() => order.push('closed'));
+    s.expiry.sweep();
+    s.at(IDLE);
+    s.expiry.sweep();
+    expect(order).toEqual(['closed', 'destroyed', 'told, closed 1x, cleaned 1x']);
+  });
+
+  it('still closes, destroys and cleans up the room, and goes on with the other rooms, when the callback throws', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const a = roomDoc(['tabA']);
+    const b = roomDoc(['tabB']);
+    const destroyed = vi.fn();
+    a.on('destroy', destroyed);
+    const onExpired = vi.fn(() => {
+      throw new Error('SECRET counter broke');
+    });
+    const s = withCallback({ a, b }, onExpired);
+    s.expiry.sweep();
+    s.at(IDLE);
+    s.expiry.sweep();
+    expect(s.close).toHaveBeenCalledWith('tabA', 'idle');
+    expect(destroyed).toHaveBeenCalledTimes(1);
+    expect(s.cleanUp).toHaveBeenCalledWith('a');
+    expect(s.expiry.isExpired('a')).toBe(true);
+    expect(s.expiry.isExpired('b')).toBe(true); // the next room was not skipped
+    expect(onExpired).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('SECRET');
+  });
+});
+
 describe('createRoomCleanUp', () => {
   const pic = (id: string) => ({ brief: {} as never, picture: { id, url: `/api/images/${id}.png` } });
 

@@ -39,8 +39,14 @@ export type JobRecord =
 
 export type JobOutcome =
   | { status: 'done'; brief: SketchBrief; picture: boolean }
-  | { status: 'failed'; error: string }
+  // `reason`: a short code for /metrics and LangSmith (generate.ts). Not written to the room.
+  | { status: 'failed'; error: string; reason?: string }
   | { status: 'stopped' };
+
+// The outcome as the room sees it: without the failure's reason code.
+function shared(outcome: JobOutcome): Exclude<JobOutcome, { status: 'failed' }> | { status: 'failed'; error: string } {
+  return outcome.status === 'failed' ? { status: 'failed', error: outcome.error } : outcome;
+}
 
 // One map per room, holding one key: the current (or last) job.
 export const JOB_MAP = 'generation';
@@ -115,7 +121,7 @@ export function createRoomJobs({
       const current = serverJob.get(doc);
       if (current?.id !== jobId) return;
       const ended = { kind: 'job' as const, id: jobId, startedAt: current.startedAt, finishedAt: now().toISOString() };
-      write(doc, { ...ended, ...outcome, ...(meter ? { meter: { ...meter } } : {}) });
+      write(doc, { ...ended, ...shared(outcome), ...(meter ? { meter: { ...meter } } : {}) });
     },
   };
 }

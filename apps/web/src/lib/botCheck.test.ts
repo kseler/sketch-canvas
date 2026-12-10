@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const reportProblem = vi.hoisted(() => vi.fn());
+vi.mock('./report', () => ({ reportProblem }));
+
 // The module keeps the site key and the loaded script between calls: a fresh copy per test.
 async function load() {
   vi.resetModules();
@@ -23,6 +26,7 @@ function fakeTurnstile(outcome: 'token' | 'error') {
 }
 
 beforeEach(() => {
+  reportProblem.mockClear();
   delete window.turnstile;
 });
 afterEach(() => {
@@ -71,5 +75,90 @@ describe('getBotToken', () => {
     vi.stubGlobal('fetch', config('<script>'));
     const { getBotToken } = await load();
     expect(await getBotToken('room')).toBeNull();
+  });
+});
+
+describe('getBotToken problem reports', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('reports nothing when the challenge passes, or when the checks are off', async () => {
+    vi.stubGlobal('fetch', config('site-key'));
+    fakeTurnstile('token');
+    const { getBotToken } = await load();
+    await getBotToken('room');
+    vi.stubGlobal('fetch', config(null));
+    expect(await (await load()).getBotToken('room')).toBeNull();
+    expect(reportProblem).not.toHaveBeenCalled();
+  });
+
+  it('reports turnstile-blocked when the script cannot be loaded (an ad blocker), and rejects', async () => {
+    vi.stubGlobal('fetch', config('site-key'));
+    vi.spyOn(document.head, 'append').mockImplementation((el) => {
+      queueMicrotask(() => (el as HTMLScriptElement).onerror?.(new Event('error')));
+    });
+    const { getBotToken } = await load();
+    await expect(getBotToken('room')).rejects.toThrow('Turnstile did not load');
+    expect(reportProblem.mock.calls).toEqual([['turnstile-blocked']]);
+    expect(document.body.children).toHaveLength(0);
+  });
+
+  it('reports turnstile-blocked when the script loads but gives no turnstile object', async () => {
+    vi.stubGlobal('fetch', config('site-key'));
+    vi.spyOn(document.head, 'append').mockImplementation((el) => {
+      queueMicrotask(() => (el as HTMLScriptElement).onload?.(new Event('load')));
+    });
+    const { getBotToken } = await load();
+    await expect(getBotToken('room')).rejects.toThrow('Turnstile did not load');
+    expect(reportProblem.mock.calls).toEqual([['turnstile-blocked']]);
+  });
+
+  it('tries the script again on the next call after it failed to load', async () => {
+    vi.stubGlobal('fetch', config('site-key'));
+    const append = vi.spyOn(document.head, 'append').mockImplementation((el) => {
+      queueMicrotask(() => (el as HTMLScriptElement).onerror?.(new Event('error')));
+    });
+    const { getBotToken } = await load();
+    await expect(getBotToken('room')).rejects.toThrow();
+    await expect(getBotToken('room')).rejects.toThrow();
+    expect(append).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports turnstile-failed when the challenge errors', async () => {
+    vi.stubGlobal('fetch', config('site-key'));
+    fakeTurnstile('error');
+    const { getBotToken } = await load();
+    await expect(getBotToken('room')).rejects.toThrow('Bot check failed');
+    expect(reportProblem.mock.calls).toEqual([['turnstile-failed']]);
+  });
+
+  it('reports turnstile-failed when the token expires before it is used', async () => {
+    vi.stubGlobal('fetch', config('site-key'));
+    const render = vi.fn((_box: HTMLElement, options: Record<string, () => void>) => {
+      queueMicrotask(() => options['expired-callback']!());
+      return 'w';
+    });
+    vi.spyOn(document.head, 'append').mockImplementation((el) => {
+      window.turnstile = { render, remove: vi.fn() };
+      queueMicrotask(() => (el as HTMLScriptElement).onload?.(new Event('load')));
+    });
+    const { getBotToken } = await load();
+    await expect(getBotToken('room')).rejects.toThrow('Bot check expired');
+    expect(reportProblem.mock.calls).toEqual([['turnstile-failed']]);
+  });
+
+  it('reports turnstile-failed when the challenge never finishes, and cleans up', async () => {
+    vi.stubGlobal('fetch', config('site-key'));
+    const remove = vi.fn();
+    vi.spyOn(document.head, 'append').mockImplementation((el) => {
+      window.turnstile = { render: () => 'w', remove };
+      queueMicrotask(() => (el as HTMLScriptElement).onload?.(new Event('load')));
+    });
+    const { getBotToken } = await load();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const result = expect(getBotToken('room')).rejects.toThrow('Bot check timed out');
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await result;
+    expect(reportProblem.mock.calls).toEqual([['turnstile-failed']]);
+    expect(remove).toHaveBeenCalledWith('w');
   });
 });

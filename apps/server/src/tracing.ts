@@ -161,6 +161,8 @@ type RunOptions = {
   // A result that is a failure without being an error (a job that ends { status: 'failed' }):
   // returns the text the run should record as its error. The caller still gets the result.
   failureOf?: (value: unknown) => string | null;
+  // Metadata to add to the run from its result, e.g. how a job ended.
+  endingOf?: (value: unknown) => Record<string, unknown> | null;
 };
 
 // A job's outcome when it failed without throwing (refused or unusable brief). Its `error` is one
@@ -169,6 +171,16 @@ function failedJobMessage(value: unknown): string | null {
   if (typeof value !== 'object' || value === null) return null;
   const { status, error } = value as { status?: unknown; error?: unknown };
   return status === 'failed' ? (typeof error === 'string' ? error : 'failed') : null;
+}
+
+// How a job ended, for filtering runs in LangSmith: { outcome: 'done' | 'failed' | 'stopped',
+// reason?: e.g. 'budget-room' }. The reason is one of generate.ts's own codes; anything else is
+// left out.
+export function jobEnding(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { status, reason } = value as { status?: unknown; reason?: unknown };
+  if (status !== 'done' && status !== 'failed' && status !== 'stopped') return null;
+  return typeof reason === 'string' && /^[a-z0-9-]{1,40}$/.test(reason) ? { outcome: status, reason } : { outcome: status };
 }
 
 class FailedOutcome extends Error {
@@ -212,6 +224,8 @@ export function createTracing(config: TracingConfig, options: { jobMetadata?: Re
         failure = { error };
         throw new TracedFailure(error);
       }
+      const ending = options.endingOf?.(result.value);
+      if (ending) addMetadata(ending);
       // Marks the run as failed; traced() below still hands the result back.
       const failed = options.failureOf?.(result.value);
       if (failed) throw new FailedOutcome(failed);
@@ -243,10 +257,26 @@ export function createTracing(config: TracingConfig, options: { jobMetadata?: Re
     }
   }
 
+  // Adds to the metadata of the run we are in. Never throws: tracing only watches.
+  function addMetadata(metadata: Record<string, unknown>): void {
+    try {
+      const run = getCurrentRunTree(true);
+      if (run) run.metadata = metadata; // the setter merges
+    } catch (error) {
+      console.error(`tracing: could not add to a run (${safeErrorName(error)})`);
+    }
+  }
+
   return {
     job: (info, work) =>
       traced(
-        { name: `generate ${info.jobId}`, runType: 'chain', metadata: { ...options.jobMetadata, ...info }, failureOf: failedJobMessage },
+        {
+          name: `generate ${info.jobId}`,
+          runType: 'chain',
+          metadata: { ...options.jobMetadata, ...info },
+          failureOf: failedJobMessage,
+          endingOf: jobEnding,
+        },
         () => work(),
         info,
       ),
@@ -255,14 +285,7 @@ export function createTracing(config: TracingConfig, options: { jobMetadata?: Re
     // Assumes one paid call per step (true today): a second one would replace the first's cost on
     // the run. A cost that arrives after its run ended (the job's deadline passed) is not added to
     // the trace; cost-log.jsonl still has it.
-    recordCost: (entry) => {
-      try {
-        const run = getCurrentRunTree(true);
-        if (run) run.metadata = costMetadata(entry); // the setter merges
-      } catch (error) {
-        console.error(`tracing: could not record a cost (${safeErrorName(error)})`);
-      }
-    },
+    recordCost: (entry) => addMetadata(costMetadata(entry)),
     flush: async (timeoutMs = 5_000) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {

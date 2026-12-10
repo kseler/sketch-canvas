@@ -15,6 +15,7 @@ import { ROOM_ID } from './roomId';
 import { emptyJobCost, measureJobCost, type JobCost } from './jobCost';
 import type { JobMeter, JobOutcome, RoomJobs } from './roomJobs';
 import type { RoomLocks } from './roomLocks';
+import { NO_TELEMETRY, type Telemetry } from './telemetry';
 import type { Tracing } from './tracing';
 
 // Limits for an uploaded sketch. An 800x600 line drawing is typically 10-100 KB.
@@ -94,7 +95,6 @@ export class JobTimeoutError extends Error {
 }
 
 // The person who started the job clicked Stop. Not a failure: the job ends as 'stopped'.
-// (Its LangSmith run still shows as an error named JobStoppedError: the work was cut off.)
 export class JobStoppedError extends Error {
   constructor() {
     super('The job was stopped.');
@@ -104,45 +104,49 @@ export class JobStoppedError extends Error {
 
 const FALLBACK_FAILURE = 'Could not reach the AI service. Try again later.';
 
+// A failed job: the player's message and a short reason code for /metrics and LangSmith.
+type Failure = { status: 'failed'; error: string; reason: string };
+const failed = (reason: string, error: string): Failure => ({ status: 'failed', error, reason });
+
 // Why there is no brief, in words for the player. Fixed strings only: nothing from the model,
 // the provider or the request is echoed.
 // They are also sent to LangSmith as a failed job's error (tracing.ts), so keep them fixed.
-const OUTCOME_FAILURES: Record<Exclude<BriefOutcome, { ok: true }>['reason'], string> = {
-  refused: 'The AI declined to describe this sketch. Try drawing something else.',
-  truncated: "The AI's answer was unusable. Try again.",
-  invalid: "The AI's answer was unusable. Try again.",
+const OUTCOME_FAILURES: Record<Exclude<BriefOutcome, { ok: true }>['reason'], Failure> = {
+  refused: failed('brief-refused', 'The AI declined to describe this sketch. Try drawing something else.'),
+  truncated: failed('brief-unusable', "The AI's answer was unusable. Try again."),
+  invalid: failed('brief-unusable', "The AI's answer was unusable. Try again."),
 };
 
-// A thrown error as a message for the room. Logs only the error's name (and HTTP status): SDK errors can carry
+// A thrown error as a failed job. Logs only the error's name (and HTTP status): SDK errors can carry
 // request details, and the request holds the player's sketch.
-function failureFor(error: unknown): string {
+function failureFor(error: unknown): Failure {
   if (error instanceof BudgetExceededError) {
     return error.scope === 'room'
-      ? "This room has used today's AI budget. Try again tomorrow."
-      : "Today's AI budget is used up. Try again tomorrow.";
+      ? failed('budget-room', "This room has used today's AI budget. Try again tomorrow.")
+      : failed('budget-total', "Today's AI budget is used up. Try again tomorrow.");
   }
-  if (error instanceof PaidCallTimeoutError) return 'The AI took too long. Try again.';
+  if (error instanceof PaidCallTimeoutError) return failed('ai-timeout', 'The AI took too long. Try again.');
   // Flagged by our moderation check or by the image service's own: the same answer, no categories.
   // Logged (name only, never the prompt), so repeated abuse is visible.
   if (error instanceof ContentFlaggedError || error instanceof ImageBlockedError) {
     console.warn(`generate: picture refused (${error.name})`);
-    return "That sketch can't be turned into a picture. Try drawing something else.";
+    return failed('content-refused', "That sketch can't be turned into a picture. Try drawing something else.");
   }
   const name = error instanceof Error ? error.name : typeof error;
   const detail = error instanceof NotBilledError ? ` ${error.status}${error.code ? ` ${error.code}` : ''}` : '';
   console.error(`generate: failed (${name}${detail})`);
   // Fail closed: no check, no picture.
   if (error instanceof ModerationUnavailableError) {
-    return "Couldn't check the picture request. Try again in a minute.";
+    return failed('moderation-unavailable', "Couldn't check the picture request. Try again in a minute.");
   }
-  if (error instanceof JobTimeoutError) return 'The AI took too long. Try again.';
-  if (error instanceof InvalidImageError) return 'The picture came back broken. Try again.';
-  if (error instanceof PictureStorageError) return 'The picture was made but could not be saved. Try again.';
+  if (error instanceof JobTimeoutError) return failed('job-timeout', 'The AI took too long. Try again.');
+  if (error instanceof InvalidImageError) return failed('broken-picture', 'The picture came back broken. Try again.');
+  if (error instanceof PictureStorageError) return failed('storage', 'The picture was made but could not be saved. Try again.');
   // The provider's own rate limit (429) or overload (529): busy, worth another try soon.
   if (error instanceof NotBilledError && (error.status === 429 || error.status === 529)) {
-    return 'The AI service is busy. Try again in a minute.';
+    return failed('ai-busy', 'The AI service is busy. Try again in a minute.');
   }
-  return FALLBACK_FAILURE;
+  return failed('ai-error', FALLBACK_FAILURE);
 }
 
 // An error's name for the log, never its message (it could carry the sketch or a key), and never
@@ -157,13 +161,19 @@ function nameOf(error: unknown): string {
 
 // failureFor, made total: a thrown value whose `name` getter throws (or a log that fails) must
 // not stop the job from being recorded and the room from being freed.
-function safeFailureFor(error: unknown): string {
+function safeFailureFor(error: unknown): Failure {
   try {
     return failureFor(error);
   } catch {
-    return FALLBACK_FAILURE;
+    return failed('unknown', FALLBACK_FAILURE);
   }
 }
+
+// How a job's work ended, as an outcome: Stop is 'stopped', anything else thrown is a failure.
+const outcomeOf = (error: unknown): JobOutcome => (error instanceof JobStoppedError ? { status: 'stopped' } : safeFailureFor(error));
+
+// The job's label in /metrics: done, stopped, or why it failed.
+const jobLabel = (outcome: JobOutcome): string => (outcome.status === 'failed' ? (outcome.reason ?? 'unknown') : outcome.status);
 
 // POST /api/generate: { roomId, image: base64 PNG, fresh? } → 202 { jobId, stopCode }.
 // Checks the request, takes the room's lock and starts a job, then answers at once. The work runs
@@ -188,6 +198,7 @@ export function createGenerateRoute({
   clientIp,
   ipLimit = IP_LIMIT,
   botCheck,
+  telemetry = NO_TELEMETRY,
 }: {
   locks: RoomLocks;
   jobs: RoomJobs;
@@ -214,6 +225,8 @@ export function createGenerateRoute({
   ipLimit?: { max: number; windowMs: number };
   // Turnstile (botCheck.ts): every Generate must carry a token it accepts. Without it, no check.
   botCheck?: BotCheck;
+  // Counts refused requests and how jobs end, for /metrics (telemetry.ts).
+  telemetry?: Telemetry;
 }) {
   let running = 0;
   // Running jobs by stop code. A job is in here from its start until it ends, however it ends.
@@ -271,17 +284,29 @@ export function createGenerateRoute({
         // After the deadline the work may still finish (its paid calls end at their own timeouts),
         // and a picture that arrives that late is still shared; the job already says it failed,
         // and the room is free again. Promise.race also handles a late rejection.
-        outcome = await Promise.race([
-          measureJobCost(cost, () =>
-            traceJob({ roomId: job.roomId, jobId: job.id, cacheHit }, () =>
-              hit ? Promise.resolve<JobOutcome>({ status: 'done', brief: hit.brief, picture: true }) : makeOutcome(describe, job, stop.signal),
-            ),
-          ),
-          deadline,
-          stopped,
-        ]);
+        // The deadline and Stop, as the outcome they end the job with (classified once).
+        let cut = false;
+        const cutOff = Promise.race([deadline, stopped]).catch((error: unknown) => {
+          cut = true;
+          return outcomeOf(error);
+        });
+        // They are raced inside the trace too, so the job's run ends when the job does and records
+        // how (timeout, stopped), not what the cut-off work did later. A call that fails because
+        // Stop cut it off is 'stopped' too, whichever of the two arrives first (so is a real error
+        // in the same moment: the player asked to stop). A failure after the job was cut off isn't
+        // classified (or logged) again: the job already ended.
+        const work = (): Promise<JobOutcome> =>
+          Promise.race([
+            hit
+              ? Promise.resolve<JobOutcome>({ status: 'done', brief: hit.brief, picture: true })
+              : makeOutcome(describe, job, stop.signal).catch((error: unknown) =>
+                  cut ? cutOff : stop.signal.aborted ? { status: 'stopped' as const } : outcomeOf(error),
+                ),
+            cutOff,
+          ]);
+        outcome = await Promise.race([measureJobCost(cost, () => traceJob({ roomId: job.roomId, jobId: job.id, cacheHit }, work)), cutOff]);
       } catch (error) {
-        outcome = error instanceof JobStoppedError ? { status: 'stopped' } : { status: 'failed', error: safeFailureFor(error) };
+        outcome = outcomeOf(error);
       } finally {
         clearTimeout(timer);
       }
@@ -290,12 +315,15 @@ export function createGenerateRoute({
       // of the event loop lets that finish, so the meter includes it every time.
       if (outcome.status === 'stopped') await new Promise((resolve) => setImmediate(resolve));
       jobs.finish(job.roomId, job.id, outcome, meterFor(job.roomId, cost, cacheHit));
+      telemetry.event('job', jobLabel(outcome), job.roomId);
+      if (outcome.status === 'done' && outcome.picture && !cacheHit) telemetry.event('picture_made');
     } catch (error) {
       console.error(`generate: could not record the job (${nameOf(error)})`);
       // Once more with a plain failure, so the room's job doesn't say "running" (and grey out
       // Generate for everyone) until the next job.
+      telemetry.event('job', 'unknown', job.roomId);
       try {
-        jobs.finish(job.roomId, job.id, { status: 'failed', error: FALLBACK_FAILURE });
+        jobs.finish(job.roomId, job.id, failed('unknown', FALLBACK_FAILURE));
       } catch {
         // Nothing more to try; the lock is still given back below.
       }
@@ -325,7 +353,7 @@ export function createGenerateRoute({
 
   async function makeOutcome(describe: DescribeSketch, { roomId, image, key }: JobInput, signal: AbortSignal): Promise<JobOutcome> {
     const outcome = await describe({ roomId, image, signal });
-    if (!outcome.ok) return { status: 'failed', error: OUTCOME_FAILURES[outcome.reason] };
+    if (!outcome.ok) return { ...OUTCOME_FAILURES[outcome.reason] };
     if (!makePicture) return { status: 'done', brief: outcome.brief, picture: false };
     const { id, url } = await makePicture({ roomId, brief: outcome.brief, area: areaOf(image), signal });
     // Only a picture that was made and shared goes in: a failed or stopped picture threw above.
@@ -346,44 +374,50 @@ export function createGenerateRoute({
     return cached && latestPictureId(roomId) === cached.picture.id ? cached : undefined;
   }
 
+  // A refused request: counted by reason (telemetry.ts), then answered.
+  function refuse(c: Context, reason: string, status: 400 | 403 | 409 | 413 | 429 | 503, error: string, roomId?: string) {
+    telemetry.event('generate_refused', reason, roomId);
+    return c.json({ error }, status);
+  }
+
   return new Hono().post(
     '/',
     // Refuses oversized bodies before reading them into memory (413 Payload Too Large).
-    bodyLimit({ maxSize: MAX_BODY_BYTES, onError: (c) => c.json(tooLarge, 413) }),
+    bodyLimit({ maxSize: MAX_BODY_BYTES, onError: (c) => refuse(c, 'too-large', 413, tooLarge.error) }),
     async (c) => {
-      if (!describeSketch) return c.json({ error: 'Generate is not set up on this server.' }, 503);
+      if (!describeSketch) return refuse(c, 'not-set-up', 503, 'Generate is not set up on this server.');
       const body: unknown = await c.req.json().catch(() => null);
       const parsed = GenerateRequest.safeParse(body);
-      if (!parsed.success) return c.json({ error: 'Invalid request.' }, 400);
+      if (!parsed.success) return refuse(c, 'bad-request', 400, 'Invalid request.');
 
       const bytes = decodeBase64(parsed.data.image);
       const png = bytes && readPngInfo(bytes);
-      if (!png) return c.json({ error: 'The sketch must be a PNG image.' }, 400);
+      if (!png) return refuse(c, 'not-png', 400, 'The sketch must be a PNG image.');
       if (png.bytes > MAX_SKETCH_BYTES || png.width > MAX_SKETCH_SIDE || png.height > MAX_SKETCH_SIDE) {
-        return c.json(tooLarge, 413);
+        return refuse(c, 'too-large', 413, tooLarge.error);
       }
 
       const { roomId } = parsed.data;
       // The bot check comes first: it waits for Cloudflare, and every limit below must be checked
       // (and counted) with no wait in between, or parallel requests could all slip past them.
       if (botCheck && !(await botCheck.verify(parsed.data.turnstile ?? '', 'generate', clientIp?.(c)))) {
-        return c.json({ error: 'Could not confirm you are human. Try again.' }, 403);
+        return refuse(c, 'bot-check', 403, 'Could not confirm you are human. Try again.', roomId);
       }
-      if (running >= limits.maxRunningJobs) return c.json({ error: 'The server is busy. Try again in a minute.' }, 503);
+      if (running >= limits.maxRunningJobs) return refuse(c, 'server-busy', 503, 'The server is busy. Try again in a minute.', roomId);
       // Generate is for a room someone is drawing in. A made-up room id would otherwise buy
       // pictures nobody sees (and dodge the per-room cap by inventing rooms).
-      if (!isRoomOpen(roomId)) return c.json({ error: 'Open the room before generating.' }, 409);
+      if (!isRoomOpen(roomId)) return refuse(c, 'room-not-open', 409, 'Open the room before generating.');
 
       // Checked before the lock, so a refused request takes nothing.
-      if (cooling.has(roomId)) return c.json({ error: 'Wait a few seconds before generating again.' }, 429);
+      if (cooling.has(roomId)) return refuse(c, 'cooling-down', 429, 'Wait a few seconds before generating again.', roomId);
       const ip = clientIp?.(c);
       const now = Date.now();
-      if (ip !== undefined && !ipAllowed(ip, now)) return c.json({ error: 'You have made a lot of pictures. Try again in an hour.' }, 429);
+      if (ip !== undefined && !ipAllowed(ip, now)) return refuse(c, 'address-limit', 429, 'You have made a lot of pictures. Try again in an hour.', roomId);
 
       // One generation at a time per room. Taken only for a valid request, and given back when
       // the job ends (run's finally), not when this answer goes out.
       const release = locks.tryAcquire(roomId);
-      if (!release) return c.json({ error: 'A picture is already being generated in this room.' }, 409);
+      if (!release) return refuse(c, 'room-busy', 409, 'A picture is already being generated in this room.', roomId);
       let jobId: string;
       try {
         jobId = jobs.start(roomId);

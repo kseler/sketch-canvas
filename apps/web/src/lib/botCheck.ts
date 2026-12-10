@@ -3,6 +3,7 @@
 // with Cloudflare. The challenge is usually invisible; Turnstile shows a checkbox (bottom of the
 // screen) only when it isn't sure. With the checks off on the server (no keys, e.g. in
 // development), nothing is loaded and every call here answers null.
+import { reportProblem } from './report';
 
 export type BotAction = 'room' | 'generate';
 
@@ -43,15 +44,14 @@ function loadTurnstile(): Promise<Turnstile> {
     const el = document.createElement('script');
     el.src = SCRIPT_URL;
     el.async = true;
-    el.onload = () => {
-      if (window.turnstile) return resolve(window.turnstile);
+    // Blocked (an ad blocker, a strict network) or broken: reported, so it shows on the server.
+    const failed = () => {
       script = null; // try again next time
+      reportProblem('turnstile-blocked');
       reject(new Error('Turnstile did not load'));
     };
-    el.onerror = () => {
-      script = null;
-      reject(new Error('Turnstile did not load'));
-    };
+    el.onload = () => (window.turnstile ? resolve(window.turnstile) : failed());
+    el.onerror = failed;
     document.head.append(el);
   });
   return script;
@@ -70,7 +70,12 @@ export async function getBotToken(action: BotAction): Promise<string | null> {
   let widget: string | null = null;
   try {
     return await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Bot check timed out')), TOKEN_TIMEOUT_MS);
+      // A failed, expired or unfinished challenge: reported (once per page load), then rejected.
+      const fail = (message: string) => {
+        reportProblem('turnstile-failed');
+        reject(new Error(message));
+      };
+      const timer = setTimeout(() => fail('Bot check timed out'), TOKEN_TIMEOUT_MS);
       const done = (fn: () => void) => {
         clearTimeout(timer);
         fn();
@@ -80,8 +85,8 @@ export async function getBotToken(action: BotAction): Promise<string | null> {
         action,
         appearance: 'interaction-only',
         callback: (token: string) => done(() => resolve(token)),
-        'error-callback': () => done(() => reject(new Error('Bot check failed'))),
-        'expired-callback': () => done(() => reject(new Error('Bot check expired'))),
+        'error-callback': () => done(() => fail('Bot check failed')),
+        'expired-callback': () => done(() => fail('Bot check expired')),
       });
     });
   } finally {

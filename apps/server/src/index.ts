@@ -20,6 +20,7 @@ import { createRoomCleanUp, createRoomExpiry, SWEEP_EVERY_MS } from './roomExpir
 import { createRoomImages } from './roomImages';
 import { createRoomJobs } from './roomJobs';
 import { attachYjsSync, closeForExpiry, closeWith, isRoomOpen } from './sync';
+import { createTelemetry, readMetricsPort, serveMetrics } from './telemetry';
 import { createTracing, NO_TRACING, readTracingConfig } from './tracing';
 
 // Keys and budget settings live in .env at the repo root (see .env.example). Node reads it
@@ -32,6 +33,11 @@ try {
 }
 
 const PORT = Number(process.env.PORT ?? 1234);
+// Read before anything starts, so a bad value stops the server at once (telemetry.ts).
+const metricsPort = readMetricsPort(process.env);
+
+// Counters for /metrics and log lines for failures (telemetry.ts).
+const telemetry = createTelemetry();
 
 // LangSmith tracing (tracing.ts): off unless LANGSMITH_TRACING=true and LANGSMITH_API_KEY are set.
 // The key is read here only and never logged.
@@ -142,6 +148,7 @@ const expiry = createRoomExpiry({
   close: (conn, why) => closeWith(conn as WebSocket, closeForExpiry(why)),
   cleanUp: createRoomCleanUp({ roomImages, images, cache }),
   knownRooms: () => roomImages.rooms(),
+  onExpired: (why) => telemetry.event('room_expired', why),
 });
 setInterval(() => expiry.sweep(), SWEEP_EVERY_MS).unref();
 const app = createApp({
@@ -156,6 +163,7 @@ const app = createApp({
   traceJob: tracing.job,
   roomSpend: (roomId) => ({ spentUsd: costs.spentUsd(roomId), budgetUsd: limits.roomDailyUsd }),
   botCheck,
+  telemetry,
   // @hono/node-server puts Node's request in c.env.incoming.
   clientIp: (c) =>
     clientIpOf(ipHeader, Object.fromEntries(c.req.raw.headers), (c.env as { incoming?: IncomingMessage } | undefined)?.incoming?.socket.remoteAddress),
@@ -172,6 +180,7 @@ attachYjsSync(
     allowedOrigins,
     clientIp: (req) => clientIpOf(ipHeader, req.headers, req.socket.remoteAddress),
     expiryReason: (roomId) => expiry.expiryReason(roomId),
+    telemetry,
     // With bot checks on, only a tab holding the room's pass (from POST /api/rooms) creates it.
     newRoomAllowed: botCheck
       ? (roomId, req) => botCheck.check.roomPassValid(new URL(req.url ?? '/', 'http://room').searchParams.get('pass'), roomId)
@@ -180,3 +189,29 @@ attachYjsSync(
 );
 
 console.log(`server listening on http://localhost:${PORT}`);
+
+// The /metrics page on its own port (METRICS_PORT, default 9091; 0 = off). On Fly it listens on
+// every address so Fly's scraper reaches it over the private network; fly.toml doesn't expose the
+// port, so it isn't public. Locally only this machine can open it.
+if (metricsPort !== null) {
+  const host = process.env.FLY_APP_NAME ? '::' : '127.0.0.1';
+  serveMetrics(telemetry, roomGauges, metricsPort, host);
+  console.log(`metrics: http://${process.env.FLY_APP_NAME ? `[${host}]` : host}:${metricsPort}/metrics`);
+}
+
+// What /metrics shows right now, next to the counters.
+function roomGauges(): Record<string, number> {
+  let withPeople = 0;
+  let connections = 0;
+  for (const doc of docs.values()) {
+    connections += doc.conns.size;
+    if (doc.conns.size > 0) withPeople += 1;
+  }
+  return {
+    rooms_in_memory: docs.size,
+    rooms_with_people: withPeople,
+    connections,
+    spent_today_usd: costs.spentUsd(),
+    budget_today_usd: limits.dailyUsd,
+  };
+}

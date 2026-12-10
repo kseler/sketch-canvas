@@ -4,6 +4,7 @@ import { JOB_MAP } from '../lib/jobs';
 import { ROOM_META_MAP } from '../lib/roomTitle';
 import { createStrokeUndo } from '../lib/undo';
 import type { Stroke } from '../types';
+import { reportProblem } from '../lib/report';
 import { roomPassFor } from '../lib/roomPass';
 import { closeReason, type RoomClosed } from './closeReason';
 
@@ -32,6 +33,10 @@ export type Room = {
 };
 
 const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:1234';
+// Reported to the server (lib/report.ts): no connection this long after joining, or this many
+// failed tries in a row to get a lost connection back (each new connection starts the count over).
+export const UNREACHABLE_AFTER_MS = 15_000;
+export const DROPS_BEFORE_REPORT = 5;
 
 // Join (or create) a room. Everyone in the same room shares one Yjs document.
 export function joinRoom(name: string): Room {
@@ -49,8 +54,24 @@ export function joinRoom(name: string): Room {
   // tell the screen why.
   let closed: RoomClosed | null = null;
   const listeners = new Set<() => void>();
+  // Connection problems the server can't see: never reached, or lost again and again.
+  let connected = false;
+  let drops = 0;
+  provider.on('status', ({ status }) => {
+    if (status !== 'connected') return;
+    connected = true;
+    drops = 0;
+  });
+  const unreachable = setTimeout(() => {
+    if (!connected && !closed) reportProblem('ws-unreachable');
+  }, UNREACHABLE_AFTER_MS);
+
   provider.on('connection-close', (event) => {
     const reason = closeReason(event?.code);
+    if (!reason && connected && !closed) {
+      drops += 1;
+      if (drops === DROPS_BEFORE_REPORT) reportProblem('reconnect-loop');
+    }
     if (!reason || closed) return;
     closed = reason;
     provider.shouldConnect = false;
@@ -78,6 +99,7 @@ export function joinRoom(name: string): Room {
       return () => listeners.delete(listener);
     },
     destroy: () => {
+      clearTimeout(unreachable);
       undo.destroy();
       provider.destroy();
       doc.destroy();
