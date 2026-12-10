@@ -7,6 +7,7 @@ import type { Stroke } from '../types';
 import { reportProblem } from '../lib/report';
 import { roomPassFor } from '../lib/roomPass';
 import { closeReason, type RoomClosed } from './closeReason';
+import { syncServerUrl } from './serverUrl';
 
 // Awareness: short-lived per-person state (name, cursor, stroke in progress). Unlike the document,
 // it has no history and disappears when the person leaves.
@@ -32,7 +33,7 @@ export type Room = {
   destroy: () => void;
 };
 
-const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:1234';
+const WS_URL = syncServerUrl(import.meta.env.VITE_WS_URL, import.meta.env.DEV, window.location);
 // Reported to the server (lib/report.ts): no connection this long after joining, or this many
 // failed tries in a row to get a lost connection back (each new connection starts the count over).
 export const UNREACHABLE_AFTER_MS = 15_000;

@@ -78,8 +78,8 @@ real money (about $0.018 per picture at the dev tier).
   server memory and starts empty after a restart.
 - **Cost control:** every paid call goes through one wrapper (`paidCall` in
   `apps/server/src/cost.ts`) that reserves the estimated cost against the daily caps before the
-  call and logs the real cost to `apps/server/cost-log.jsonl` after it. Today's total is rebuilt
-  from that log on startup, so a restart doesn't reset the caps.
+  call and logs the real cost to `apps/server/data/cost-log.jsonl` (`DATA_DIR` when deployed)
+  after it. Today's total is rebuilt from that log on startup, so a restart doesn't reset the caps.
 
 ## Layout
 
@@ -90,7 +90,7 @@ apps/server   Hono HTTP, Yjs WebSocket sync, generate pipeline, cost wrapper and
 CLAUDE.md     project rules that Claude Code follows
 ```
 
-Generated pictures are stored in `apps/server/data/images` (gitignored).
+Generated pictures are stored in `apps/server/data/images` (gitignored; `DATA_DIR/images` when deployed).
 
 ## Checks
 

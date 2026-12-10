@@ -1,0 +1,14 @@
+# Only what the Dockerfile copies is needed. Above all, no keys (.env) and no local data.
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+!.env.example
+.git
+.github
+.claude
+**/.DS_Store
+apps/server/data
+apps/server/evals
+apps/server/cost-log.jsonl
+*.log

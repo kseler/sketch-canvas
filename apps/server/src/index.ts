@@ -1,4 +1,6 @@
+import { existsSync } from 'node:fs';
 import type { IncomingMessage, Server } from 'node:http';
+import path from 'node:path';
 import { loadEnvFile } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
@@ -39,6 +41,16 @@ const metricsPort = readMetricsPort(process.env);
 // Counters for /metrics and log lines for failures (telemetry.ts).
 const telemetry = createTelemetry();
 
+// What must survive a restart: the cost log (today's spending), the picture log and the pictures.
+// DATA_DIR when deployed (a Fly volume); apps/server/data locally.
+const DATA_DIR = path.resolve(process.env.DATA_DIR?.trim() || fileURLToPath(new URL('../data', import.meta.url)));
+console.log(`data: ${DATA_DIR}`);
+// The built web app, served by this server in production (the Docker image), so the page, the API
+// and the rooms share one address. In development Vite serves the page; a leftover local build is
+// not served, so localhost:1234 never shows a stale page.
+const WEB_DIR = fileURLToPath(new URL('../../web/dist', import.meta.url));
+const webDir = process.env.NODE_ENV === 'production' && existsSync(path.join(WEB_DIR, 'index.html')) ? WEB_DIR : undefined;
+
 // LangSmith tracing (tracing.ts): off unless LANGSMITH_TRACING=true and LANGSMITH_API_KEY are set.
 // The key is read here only and never logged.
 const tracingConfig = readTracingConfig(process.env);
@@ -65,7 +77,7 @@ if (tracingConfig) {
 const limits = readBudgetLimits(process.env);
 const costs = createCostTracker({
   limits,
-  logPath: fileURLToPath(new URL('../cost-log.jsonl', import.meta.url)),
+  logPath: path.join(DATA_DIR, 'cost-log.jsonl'),
   // Each logged call goes on its trace run and into its job's cost meter. Neither throws.
   onEntry: (entry) => {
     tracing.recordCost(entry);
@@ -104,7 +116,7 @@ for (const name of ['ANTHROPIC_LOG', 'OPENAI_LOG']) {
 // empty the rooms' picture panels. Read before the server takes connections.
 const roomImages = createRoomImages({
   getDoc: getYDoc,
-  logPath: fileURLToPath(new URL('../data/room-images.jsonl', import.meta.url)),
+  logPath: path.join(DATA_DIR, 'room-images.jsonl'),
 });
 const pictures = await roomImages.load();
 console.log(`pictures: ${pictures.loaded} known` + (pictures.skipped > 0 ? `; skipped ${pictures.skipped} unreadable log line(s)` : ''));
@@ -112,7 +124,7 @@ const jobs = createRoomJobs({ getDoc: getYDoc });
 
 // The image step needs the OpenAI key (IMAGE_API_KEY, Images + Moderations). Without it, Generate
 // stops after the brief. The API host is pinned like Anthropic's; SDK retries are off per call.
-const images = createImageStore(fileURLToPath(new URL('../data/images', import.meta.url)));
+const images = createImageStore(path.join(DATA_DIR, 'images'));
 const imageKey = process.env.IMAGE_API_KEY?.trim();
 let makePicture: MakePicture | undefined;
 if (imageKey) {
@@ -161,6 +173,7 @@ const app = createApp({
   images,
   isRoomOpen,
   traceJob: tracing.job,
+  webDir,
   roomSpend: (roomId) => ({ spentUsd: costs.spentUsd(roomId), budgetUsd: limits.roomDailyUsd }),
   botCheck,
   telemetry,
@@ -188,7 +201,7 @@ attachYjsSync(
   },
 );
 
-console.log(`server listening on http://localhost:${PORT}`);
+console.log(`server listening on http://localhost:${PORT}` + (webDir ? ' (serving the web app)' : ''));
 
 // The /metrics page on its own port (METRICS_PORT, default 9091; 0 = off). On Fly it listens on
 // every address so Fly's scraper reaches it over the private network; fly.toml doesn't expose the
