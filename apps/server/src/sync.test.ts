@@ -737,6 +737,47 @@ describe('telemetry', () => {
     expect(events).toContainEqual(['connection_refused', 'error', name]);
   });
 
+  it('keeps y-websocket from printing unreadable messages, counts them, and cuts the connection after maxBadMessages', async () => {
+    const print = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { events, telemetry } = recorder();
+    const p = await start({ telemetry, limits: { maxBadMessages: 3 } });
+    const name = room();
+    const ws = connect_(p, name);
+    await opened(ws);
+    const done = closed(ws);
+    // A presence message that says 5 bytes follow but has 1: it passes our checks (it claims one
+    // person), and y-websocket can't read it.
+    for (let i = 0; i < 3; i += 1) ws.send(Buffer.from([1, 5, 1]));
+    expect(await done).toBe(CLOSE.tooMuch.code);
+    expect(events.filter(([e]) => e === 'bad_message')).toEqual([
+      ['bad_message', undefined, name],
+      ['bad_message', undefined, name],
+      ['bad_message', undefined, name],
+    ]);
+    expect(events).toContainEqual(['connection_cut', 'too-much-data', name]);
+    expect(print).not.toHaveBeenCalled();
+    print.mockRestore();
+  });
+
+  it("still logs our own text printed during y-websocket's handler, and does not count it as unreadable", async () => {
+    const print = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { events, telemetry } = recorder();
+    const p = await start({ telemetry });
+    const name = room();
+    const ws = connect_(p, name);
+    await opened(ws);
+    // A server-side observer that logs while y-websocket applies a write.
+    docs.get(name)?.on('update', () => console.error('observer says hi'));
+    const local = new Y.Doc();
+    local.getArray('strokes').push([{ kind: 'stroke', id: 'x' }]);
+    const update = Y.encodeStateAsUpdate(local);
+    ws.send(Buffer.from([0, 2, update.length, ...update]));
+    await vi.waitFor(() => expect(print).toHaveBeenCalledWith('observer says hi'));
+    expect(events.filter(([e]) => e === 'bad_message')).toEqual([]);
+    print.mockRestore();
+    ws.close();
+  });
+
   it('counts a connection cut for sending too much as "too-much-data", with the room', async () => {
     const { events, telemetry } = recorder();
     const p = await start({ limits: { maxBufferedBytes: -1 }, telemetry });
