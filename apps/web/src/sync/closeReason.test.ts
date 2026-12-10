@@ -8,7 +8,7 @@ describe('closeReason', () => {
     expect(closeReason(4003)).toMatchObject({ newRoomHelps: true });
     expect(closeReason(4004)).toMatchObject({ newRoomHelps: false });
     expect(closeReason(4005)).toMatchObject({ newRoomHelps: false });
-    expect(closeReason(4006)).toEqual({ message: 'This room expired after an hour without drawing.', newRoomHelps: true });
+    expect(closeReason(4006)).toEqual({ message: 'This room closed after a while without drawing.', newRoomHelps: true });
     expect(closeReason(4007)).toEqual({ message: 'This room closed after 24 hours.', newRoomHelps: true });
     expect(closeReason(4008)).toEqual({ message: 'This room is not open anymore.', newRoomHelps: true });
   });

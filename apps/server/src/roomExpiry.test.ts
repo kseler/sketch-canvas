@@ -392,3 +392,75 @@ describe('createRoomCleanUp', () => {
     expect(order).toEqual(['forget', 'remove']);
   });
 });
+
+describe('createRoomExpiry: rooms nothing was ever written to', () => {
+  const EMPTY = 100; // shorter than IDLE, like the real 10 minutes vs an hour
+  function emptySetup(doc: ReturnType<typeof roomDoc>) {
+    const docs = new Map([['a', doc]]);
+    let time = 0;
+    const onExpired = vi.fn();
+    const close = vi.fn();
+    const expiry = createRoomExpiry({ docs, close, cleanUp: async () => {}, onExpired, idleMs: IDLE, maxAgeMs: MAX_AGE, emptyMs: EMPTY, now: () => time });
+    const sweepAt = (t: number) => {
+      time = t;
+      expiry.sweep();
+    };
+    return { docs, expiry, onExpired, close, sweepAt };
+  }
+
+  it('expires an empty room with nobody in it after emptyMs (as idle), not a moment earlier', () => {
+    const s = emptySetup(roomDoc());
+    s.sweepAt(0);
+    s.sweepAt(EMPTY - 1);
+    expect(s.expiry.expiryReason('a')).toBe(null);
+    s.sweepAt(EMPTY);
+    expect(s.expiry.expiryReason('a')).toBe('idle');
+    expect(s.docs.has('a')).toBe(false);
+    expect(s.onExpired).toHaveBeenCalledWith('idle');
+  });
+
+  it('keeps an empty room while someone is in it (waiting for a friend), until the idle hour', () => {
+    const s = emptySetup(roomDoc(['tab']));
+    s.sweepAt(0);
+    s.sweepAt(EMPTY * 5);
+    expect(s.expiry.expiryReason('a')).toBe(null);
+    s.sweepAt(IDLE);
+    expect(s.expiry.expiryReason('a')).toBe('idle');
+  });
+
+  it('counts the empty time from when everyone left, so a short disconnect does not close a room someone sat in', () => {
+    const doc = roomDoc(['tab']);
+    const s = emptySetup(doc);
+    s.sweepAt(0);
+    s.sweepAt(EMPTY * 3); // sitting in it, drawing nothing
+    doc.conns.clear(); // the tab's connection drops
+    s.sweepAt(EMPTY * 3 + 1);
+    expect(s.expiry.expiryReason('a')).toBe(null);
+    doc.conns.set('tab', new Set()); // back
+    s.sweepAt(EMPTY * 3 + 2);
+    doc.conns.clear(); // and gone again
+    s.sweepAt(EMPTY * 4);
+    s.sweepAt(EMPTY * 5 - 1);
+    expect(s.expiry.expiryReason('a')).toBe(null);
+    s.sweepAt(EMPTY * 5);
+    expect(s.expiry.expiryReason('a')).toBe('idle');
+  });
+
+  it('keeps a room drawn in before the first sweep saw it', () => {
+    const doc = roomDoc();
+    doc.getArray('strokes').push([{ id: 's' }]);
+    const s = emptySetup(doc);
+    s.sweepAt(0);
+    s.sweepAt(EMPTY * 5);
+    expect(s.expiry.expiryReason('a')).toBe(null);
+  });
+
+  it('keeps a room drawn in after the first sweep, even once everyone left', () => {
+    const doc = roomDoc();
+    const s = emptySetup(doc);
+    s.sweepAt(0);
+    doc.getArray('strokes').push([{ id: 's' }]);
+    s.sweepAt(EMPTY * 5);
+    expect(s.expiry.expiryReason('a')).toBe(null);
+  });
+});

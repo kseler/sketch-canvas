@@ -5,7 +5,7 @@ import { buildImagePrompt } from './imagePrompt';
 import type { ImageStore } from './imageStore';
 import { ContentFlaggedError, ModerationUnavailableError } from './moderation';
 import { createMakePicture, PictureStorageError } from './picture';
-import type { RoomImages } from './roomImages';
+import { RoomGoneError, type RoomImages } from './roomImages';
 
 const BRIEF: SketchBrief = { subject: 'a cat on a hill', style: 'watercolor', mood: 'calm', palette: ['#3a7bd5'], composition: 'cat centered' };
 const AREA = { x: 0, y: 0, w: 800, h: 600 };
@@ -29,14 +29,15 @@ function setup() {
   const add = vi.fn<RoomImages['add']>(async () => {
     order.push('add');
   });
+  const remove = vi.fn<ImageStore['remove']>(async () => {});
   const make = createMakePicture({
     checkContent,
     generateImage,
-    store: { save, read: vi.fn(), remove: vi.fn() },
+    store: { save, read: vi.fn(), remove },
     rooms: { add },
     now: () => NOW,
   });
-  return { make, checkContent, generateImage, save, add, order };
+  return { make, checkContent, generateImage, save, add, remove, order };
 }
 
 describe('createMakePicture', () => {
@@ -146,6 +147,34 @@ describe('createMakePicture', () => {
     await expect(s.make({ roomId: 'room-1', brief: BRIEF, area: AREA, signal: controller.signal })).rejects.toBe(reason);
     expect(s.save).toHaveBeenCalledTimes(1);
     expect(s.add).not.toHaveBeenCalled();
+    expect(s.remove).toHaveBeenCalledWith(ID); // the saved file would never be served or deleted
+  });
+
+  it('deletes the saved file and fails as a storage problem when the log write fails', async () => {
+    const s = setup();
+    s.add.mockRejectedValueOnce(new Error('disk full'));
+    await expect(s.make({ roomId: 'room-1', brief: BRIEF, area: AREA })).rejects.toBeInstanceOf(PictureStorageError);
+    expect(s.remove).toHaveBeenCalledWith(ID);
+  });
+
+  it('deletes the saved file and passes RoomGoneError on when the room closed meanwhile', async () => {
+    const s = setup();
+    s.add.mockRejectedValueOnce(new RoomGoneError());
+    await expect(s.make({ roomId: 'room-1', brief: BRIEF, area: AREA })).rejects.toBeInstanceOf(RoomGoneError);
+    expect(s.remove).toHaveBeenCalledWith(ID);
+  });
+
+  it('still reports the original error when deleting the file fails too', async () => {
+    const s = setup();
+    s.add.mockRejectedValueOnce(new RoomGoneError());
+    s.remove.mockRejectedValueOnce(new Error('cannot delete'));
+    await expect(s.make({ roomId: 'room-1', brief: BRIEF, area: AREA })).rejects.toBeInstanceOf(RoomGoneError);
+  });
+
+  it('keeps the file when the picture was shared', async () => {
+    const s = setup();
+    await s.make({ roomId: 'room-1', brief: BRIEF, area: AREA });
+    expect(s.remove).not.toHaveBeenCalled();
   });
 
   it('stores and shares the picture as before when the signal never fires', async () => {

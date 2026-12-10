@@ -21,7 +21,7 @@ COPY apps/web apps/web
 RUN pnpm --filter @sketch/web build
 # Keys stay on the server (CLAUDE.md rule 1): the same check CI runs, since Fly's builds don't go
 # through CI.
-RUN ! grep -rElI 'sk-ant-|sk-(proj|svcacct|admin)-|(ANTHROPIC|IMAGE|OPENAI)_API_KEY' apps/web/dist
+RUN ! grep -rElI 'sk-ant-|sk-(proj|svcacct|admin)-|lsv2_|(ANTHROPIC|IMAGE|OPENAI|LANGSMITH)_API_KEY|TURNSTILE_SECRET_KEY' apps/web/dist
 
 # ---- runtime: the server's production dependencies, its source and the built page ----
 FROM node:${NODE_VERSION}-slim

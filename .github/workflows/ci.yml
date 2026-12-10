@@ -51,4 +51,4 @@ jobs:
       - name: No keys in the web bundle
         run: |
           test -d apps/web/dist
-          ! grep -rElI 'sk-ant-|sk-(proj|svcacct|admin)-|(ANTHROPIC|IMAGE|OPENAI)_API_KEY' apps/web/dist
+          ! grep -rElI 'sk-ant-|sk-(proj|svcacct|admin)-|lsv2_|(ANTHROPIC|IMAGE|OPENAI|LANGSMITH)_API_KEY|TURNSTILE_SECRET_KEY' apps/web/dist

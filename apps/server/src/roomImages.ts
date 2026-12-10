@@ -129,7 +129,26 @@ export type RoomImages = {
 // `getDoc` is y-websocket's getYDoc: the server's own copy of the room's document, which it syncs
 // to every connected tab. That copy lives only in memory, so a restart forgets every room's
 // pictures; `logPath` (data/room-images.jsonl) remembers which picture belongs to which room.
-export function createRoomImages({ getDoc, logPath }: { getDoc: (roomId: string) => Y.Doc; logPath: string }): RoomImages {
+// A picture arrived for a room that closed while it was being made (roomExpiry.ts). It is not added:
+// that would bring the room back, with nobody to see it.
+export class RoomGoneError extends Error {
+  constructor() {
+    super('The room closed before the picture was ready.');
+    this.name = 'RoomGoneError';
+  }
+}
+
+// `isOpen`: whether the room is still in memory (y-websocket's docs). Without it every room counts
+// as open (tests).
+export function createRoomImages({
+  getDoc,
+  logPath,
+  isOpen = () => true,
+}: {
+  getDoc: (roomId: string) => Y.Doc;
+  logPath: string;
+  isOpen?: (roomId: string) => boolean;
+}): RoomImages {
   // A Map, not an object: room ids come from players, and "__proto__" must stay just a key.
   const byRoom = new Map<string, ImageRecord[]>();
   const seeded = new WeakSet<Y.Doc>();
@@ -159,7 +178,7 @@ export function createRoomImages({ getDoc, logPath }: { getDoc: (roomId: string)
     doc.transact(() => doc.getArray<ImageRecord>(IMAGES_ARRAY).push(records.map((r) => ({ ...r }))), SERVER_ORIGIN);
   }
 
-  return {
+  const api: RoomImages = {
     async load() {
       let text: string;
       try {
@@ -188,12 +207,20 @@ export function createRoomImages({ getDoc, logPath }: { getDoc: (roomId: string)
     open,
 
     async add(roomId, record) {
+      // getDoc would create a closed room again: refuse instead (the caller deletes the file).
+      if (!isOpen(roomId)) throw new RoomGoneError();
       // Seed first: the room's older pictures go in before this one, and only once.
       open(roomId);
       await serial(async () => {
         await mkdir(path.dirname(logPath), { recursive: true });
         await appendFile(logPath, `${JSON.stringify({ roomId, record })}\n`);
       });
+      // Closed while the line was being written: the room's cleanup may have run before it, so drop
+      // the room's lines again.
+      if (!isOpen(roomId)) {
+        await api.forget(roomId);
+        throw new RoomGoneError();
+      }
       remember(roomId, record);
       const doc = getDoc(roomId);
       serverIds.get(doc)?.add(record.id);
@@ -201,6 +228,7 @@ export function createRoomImages({ getDoc, logPath }: { getDoc: (roomId: string)
     },
 
     latestId(roomId) {
+      if (!isOpen(roomId)) return null;
       const images = getDoc(roomId).getArray<unknown>(IMAGES_ARRAY);
       return images.length === 0 ? null : idOf(images.get(images.length - 1));
     },
@@ -235,6 +263,7 @@ export function createRoomImages({ getDoc, logPath }: { getDoc: (roomId: string)
       });
     },
   };
+  return api;
 }
 
 function parseJson(line: string): unknown {

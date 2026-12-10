@@ -14,6 +14,8 @@ export const EVENTS = {
   connection_refused: { label: 'reason', log: true },
   // Closed by the server after joining (too much data).
   connection_cut: { label: 'reason', log: true },
+  // A message the room server could not read (sync.ts). Logged at most LOG_PER_MINUTE a minute.
+  bad_message: { label: null, log: true },
   // A socket that broke instead of closing (a network error, a tab killed). Not logged: a client
   // can cause these in a loop.
   connection_dropped: { label: null, log: false },

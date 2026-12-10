@@ -3,7 +3,8 @@ import { CLIENT_PROBLEMS, CLIENT_REPORTS_PER_MINUTE, createApp, createPerMinute,
 import type { Telemetry } from './telemetry';
 import type { BotCheck } from './botCheck';
 import { createRoomLocks, type RoomLocks } from './roomLocks';
-import { DEFAULT_JOB_LIMITS, IP_LIMIT, MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
+import { Hono } from 'hono';
+import { createGenerateRoute, DEFAULT_JOB_LIMITS, IP_LIMIT, MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
 import type { BriefOutcome, DescribeSketch } from './describeSketch';
 import { BudgetExceededError } from './budget';
 import { NotBilledError, PaidCallTimeoutError } from './cost';
@@ -11,7 +12,7 @@ import { ImageBlockedError, InvalidImageError } from './generateImage';
 import { ContentFlaggedError, ModerationUnavailableError } from './moderation';
 import { PictureStorageError, type MakePicture } from './picture';
 import type { ResultCache } from './resultCache';
-import type { ImageRecord } from './roomImages';
+import { RoomGoneError, type ImageRecord } from './roomImages';
 import type { JobMeter, JobOutcome, RoomJobs } from './roomJobs';
 import { createCostTracker, type CostTracker } from './cost';
 import { addToJobCost } from './jobCost';
@@ -1273,7 +1274,7 @@ describe('per-address limit', () => {
   it('refuses an address past its jobs per window with 429, and leaves other addresses alone', async () => {
     let ip = '1.2.3.4';
     const j = fakeJobs();
-    // The default limit (IP_LIMIT: 20 an hour), each request in its own room.
+    // The default limit (IP_LIMIT: 5 an hour), each request in its own room.
     const small = createApp({ describeSketch: fakeDescribe, jobs: j.jobs, clientIp: () => ip, jobLimits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: 0 } });
     for (let i = 0; i < IP_LIMIT.max; i += 1) expect((await ask(small, `room-${i}`)).status).toBe(202);
     const refused = await ask(small, 'room-x');
@@ -1281,6 +1282,29 @@ describe('per-address limit', () => {
     expect(await refused.json()).toEqual({ error: 'You have made a lot of pictures. Try again in an hour.' });
     ip = '5.6.7.8';
     expect((await ask(small, 'room-y')).status).toBe(202);
+  });
+
+  it('refuses an address past its daily limit even when the hourly one has room again, until a day has passed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-12-10T08:00:00Z').getTime();
+      vi.setSystemTime(start);
+      const a = createApp({ describeSketch: fakeDescribe, jobs: fakeJobs().jobs, clientIp: () => '1.2.3.4', jobLimits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: 0 } });
+      let n = 0;
+      // Two hours of the hourly maximum: the daily one is reached.
+      for (let hour = 0; hour < IP_LIMIT.maxPerDay / IP_LIMIT.max; hour += 1) {
+        vi.setSystemTime(start + hour * IP_LIMIT.windowMs);
+        for (let i = 0; i < IP_LIMIT.max; i += 1) expect((await ask(a, `room-${(n += 1)}`)).status).toBe(202);
+      }
+      vi.setSystemTime(start + 5 * IP_LIMIT.windowMs); // the hourly window is clear again
+      const refused = await ask(a, 'room-x');
+      expect(refused.status).toBe(429);
+      expect(await refused.json()).toEqual({ error: "You have made today's pictures. Try again tomorrow." });
+      vi.setSystemTime(start + 25 * IP_LIMIT.windowMs); // a day after the first ones
+      expect((await ask(a, 'room-y')).status).toBe(202);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not count refused requests', async () => {
@@ -1439,6 +1463,7 @@ describe('telemetry: how jobs end', () => {
     ['moderation-unavailable', undefined, async () => { throw new ModerationUnavailableError(); }],
     ['broken-picture', undefined, async () => { throw new InvalidImageError(); }],
     ['storage', undefined, async () => { throw new PictureStorageError({ cause: new Error('x') }); }],
+    ['room-closed', undefined, async () => { throw new RoomGoneError(); }],
   ] satisfies Array<[string, (() => Promise<never>) | undefined, (() => Promise<never>) | undefined]>)('counts a failed job as %s and makes no picture', async (reason, describeFails, pictureFails) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1672,5 +1697,96 @@ describe('telemetry: unhandled errors', () => {
     expect((await a.request('/api/boom')).status).toBe(500);
     expect(events).toEqual([['server_error', undefined, undefined]]);
     vi.restoreAllMocks();
+  });
+});
+
+describe('POST /api/generate when the server is stopping', () => {
+  const send = (a: ReturnType<typeof createApp>) =>
+    a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(validBody) });
+
+  it('stops every running job, cutting off its paid call, and ends it as stopped', async () => {
+    const shutdown = new AbortController();
+    const j = fakeJobs();
+    let callSignal: AbortSignal | undefined;
+    // A brief that waits until its call is cut off, like a paid call in flight.
+    const describeSketch: AppOptions['describeSketch'] = ({ signal }) =>
+      new Promise((_resolve, reject) => {
+        callSignal = signal;
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    const a = testApp({ describeSketch, jobs: j.jobs, shutdown: shutdown.signal });
+    expect((await send(a)).status).toBe(202);
+    await vi.waitFor(() => expect(callSignal).toBeDefined());
+    shutdown.abort();
+    await j.settled();
+    expect(callSignal?.aborted).toBe(true);
+    expect(j.finished[0]?.outcome).toEqual({ status: 'stopped' });
+  });
+
+  it('refuses new requests once stopping, with 503 and no job', async () => {
+    const shutdown = new AbortController();
+    const j = fakeJobs();
+    const a = testApp({ describeSketch: fakeDescribe, jobs: j.jobs, shutdown: shutdown.signal });
+    shutdown.abort();
+    const res = await send(a);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'The server is restarting. Try again in a minute.' });
+    expect(j.started).toEqual([]);
+  });
+});
+
+describe('per-address Generate limit: the address list stays bounded', () => {
+  it('forgets the oldest addresses once more than maxAddresses are remembered, so an address at its hourly limit may go again', async () => {
+    let ip = 'a';
+    const route = createGenerateRoute({
+      locks: createRoomLocks(),
+      jobs: fakeJobs().jobs,
+      describeSketch: fakeDescribe,
+      isRoomOpen: () => true,
+      clientIp: () => ip,
+      limits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: 0 },
+      ipLimit: { ...IP_LIMIT, max: 1, maxAddresses: 3 },
+    });
+    const a = new Hono().route('/api/generate', route);
+    const ask = (roomId: string) =>
+      a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...validBody, roomId }) });
+    expect((await ask('room-a1')).status).toBe(202);
+    expect((await ask('room-a2')).status).toBe(429); // 'a' is at its limit
+    for (const other of ['b', 'c', 'd']) {
+      ip = other;
+      expect((await ask(`room-${other}`)).status).toBe(202);
+    }
+    ip = 'e'; // a fifth address: the list (4 remembered) is over 3, so the oldest ('a') goes
+    expect((await ask('room-e')).status).toBe(202);
+    ip = 'a';
+    expect((await ask('room-a3')).status).toBe(202);
+    ip = 'd'; // only as many as needed were forgotten: 'd' is still at its limit
+    expect((await ask('room-d2')).status).toBe(429);
+  });
+});
+
+describe('per-address Generate limit: an address at its daily limit is not forgotten', () => {
+  it('keeps an address that made its daily pictures when the list is full, so a flood of addresses cannot reset it', async () => {
+    let ip = 'a';
+    const route = createGenerateRoute({
+      locks: createRoomLocks(),
+      jobs: fakeJobs().jobs,
+      describeSketch: fakeDescribe,
+      isRoomOpen: () => true,
+      clientIp: () => ip,
+      limits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: 0 },
+      ipLimit: { ...IP_LIMIT, max: 100, maxPerDay: 2, maxAddresses: 2 },
+    });
+    const a = new Hono().route('/api/generate', route);
+    const ask = (roomId: string) =>
+      a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...validBody, roomId }) });
+    expect((await ask('room-a1')).status).toBe(202);
+    expect((await ask('room-a2')).status).toBe(202); // 'a' reached its daily 2
+    for (const other of ['b', 'c', 'd', 'e']) {
+      ip = other;
+      expect((await ask(`room-${other}`)).status).toBe(202);
+    }
+    ip = 'a';
+    expect((await ask('room-a3')).status).toBe(429);
   });
 });

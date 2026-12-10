@@ -47,6 +47,8 @@ export type AppOptions = {
   botCheck?: { siteKey: string; check: BotCheck };
   // Counters for /metrics and failure log lines (telemetry.ts). Without it, nothing is counted.
   telemetry?: Telemetry;
+  // Fires when the server is stopping: running Generate jobs are stopped (generate.ts).
+  shutdown?: AbortSignal;
   // The built web app (apps/web/dist), served from the same address as the API and the rooms.
   // Without it (development: Vite serves the page) only the API answers.
   webDir?: string;
@@ -143,6 +145,7 @@ export function createApp({
   botCheck,
   telemetry = NO_TELEMETRY,
   webDir,
+  shutdown,
 }: AppOptions): Hono {
   const app = new Hono();
   const reports = createPerMinute(CLIENT_REPORTS_PER_MINUTE);
@@ -181,7 +184,7 @@ export function createApp({
     return c.body(null, 204);
   });
   const limits = jobLimits ? { limits: jobLimits } : {};
-  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, latestPictureId, cache, isRoomOpen, traceJob, roomSpend, clientIp, botCheck: botCheck?.check, telemetry, ...limits }));
+  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, latestPictureId, cache, isRoomOpen, traceJob, roomSpend, clientIp, botCheck: botCheck?.check, telemetry, ...(shutdown ? { shutdown } : {}), ...limits }));
   // A stored picture. Only names our store writes can match (UUID + .png), so no other file can be
   // read. nosniff: browsers must treat it as the PNG we say it is, never guess another type.
   app.get('/api/images/:file', async (c) => {

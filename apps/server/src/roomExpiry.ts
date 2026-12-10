@@ -7,7 +7,9 @@ import type { RoomImages } from './roomImages';
 // disk for good. A room expires after ROOM_IDLE_MS without a change to its document: no stroke
 // drawn or erased, no Generate (a job writes into the room). Cursors don't count, and an open tab
 // doesn't keep a room alive. A room also expires MAX_AGE_MS after it opened, however busy: otherwise
-// one tiny change an hour would keep a room (and its memory) for good.
+// one tiny change an hour would keep a room (and its memory) for good. A room nothing was ever
+// written to goes sooner, once nobody has been in it for EMPTY_ROOM_MS: someone clicked Start
+// drawing and left, and its slot (rooms are limited, sync.ts maxRooms) is free again.
 //
 // When a room expires:
 // 1. its connections are closed with "room expired" (the tabs say so and offer a new room);
@@ -20,6 +22,7 @@ import type { RoomImages } from './roomImages';
 
 export const ROOM_IDLE_MS = 60 * 60 * 1000;
 export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+export const EMPTY_ROOM_MS = 10 * 60 * 1000;
 // How often idle rooms are looked for: a room goes at most this long after its hour.
 export const SWEEP_EVERY_MS = 60 * 1000;
 // How long an expired id stays refused.
@@ -47,6 +50,7 @@ export function createRoomExpiry({
   onExpired = () => {},
   idleMs = ROOM_IDLE_MS,
   maxAgeMs = MAX_AGE_MS,
+  emptyMs = EMPTY_ROOM_MS,
   now = Date.now,
 }: {
   docs: Map<string, RoomDoc>;
@@ -60,11 +64,15 @@ export function createRoomExpiry({
   onExpired?: (why: ExpiryReason) => void;
   idleMs?: number;
   maxAgeMs?: number;
+  emptyMs?: number;
   now?: () => number;
 }): RoomExpiry {
   // When each room's document was first seen and last changed. A room is first seen by a sweep (at
   // most a minute after it opened), which starts both clocks.
-  const clocks = new WeakMap<Y.Doc, { opened: number; changed: number }>();
+  // `written`: anything was ever written to the document (a stroke, a name, a picture).
+  // `emptySince`: when a sweep first found nobody in the room since someone last was (null while
+  // someone is), so a short disconnect doesn't close a room someone has been sitting in.
+  const clocks = new WeakMap<Y.Doc, { opened: number; changed: number; written: boolean; emptySince: number | null }>();
   // Rooms with pictures on disk but no document (after a restart, rooms no tab has reopened yet):
   // when a sweep first saw them so. They get the same hour to come back.
   const unopened = new Map<string, number>();
@@ -102,13 +110,20 @@ export function createRoomExpiry({
         try {
           const clock = clocks.get(doc);
           if (clock === undefined) {
-            const started = { opened: at, changed: at };
+            // Written before this first sweep saw it: the store already has a writer.
+            const started = { opened: at, changed: at, written: doc.store.clients.size > 0, emptySince: doc.conns.size === 0 ? at : null };
             clocks.set(doc, started);
-            doc.on('update', () => (started.changed = now()));
+            doc.on('update', () => {
+              started.changed = now();
+              started.written = true;
+            });
           } else if (at - clock.opened >= maxAgeMs) {
             expire(roomId, doc, at, 'age');
           } else if (at - clock.changed >= idleMs) {
             expire(roomId, doc, at, 'idle');
+          } else {
+            clock.emptySince = doc.conns.size > 0 ? null : (clock.emptySince ?? at);
+            if (!clock.written && clock.emptySince !== null && at - clock.emptySince >= emptyMs) expire(roomId, doc, at, 'idle');
           }
         } catch (error) {
           logFailure('sweep', error);

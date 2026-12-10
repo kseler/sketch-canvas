@@ -89,12 +89,16 @@ export type RoomJobs = {
 };
 
 // `getDoc` is y-websocket's getYDoc. `newId` and `now` are for tests.
+// `isOpen`: whether the room is still in memory. A job that ends after its room closed writes
+// nothing: getDoc would create the room again. Without it every room counts as open (tests).
 export function createRoomJobs({
   getDoc,
+  isOpen = () => true,
   newId = randomUUID,
   now = () => new Date(),
 }: {
   getDoc: (roomId: string) => Y.Doc;
+  isOpen?: (roomId: string) => boolean;
   newId?: () => string;
   now?: () => Date;
 }): RoomJobs {
@@ -117,6 +121,7 @@ export function createRoomJobs({
     },
 
     finish(roomId, jobId, outcome, meter) {
+      if (!isOpen(roomId)) return;
       const doc = getDoc(roomId);
       const current = serverJob.get(doc);
       if (current?.id !== jobId) return;

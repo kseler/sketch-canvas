@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ALLOWED_ORIGINS, readAllowedOrigins, readBudgetLimits } from './config';
+import { checkFlySetup, DEFAULT_ALLOWED_ORIGINS, readAllowedOrigins, readBudgetLimits } from './config';
 
 describe('readBudgetLimits', () => {
   it('defaults to 2 and 0.5 when the variables are missing', () => {
@@ -102,5 +102,26 @@ describe('readBudgetLimits upper bound', () => {
     expect(readBudgetLimits({ DAILY_BUDGET_USD: '50' }).dailyUsd).toBe(50);
     expect(() => readBudgetLimits({ DAILY_BUDGET_USD: '200' })).toThrow(/DAILY_BUDGET_USD/);
     expect(() => readBudgetLimits({ ROOM_BUDGET_USD: '2e3' })).toThrow(/ROOM_BUDGET_USD/);
+  });
+});
+
+describe('checkFlySetup', () => {
+  const full = { FLY_APP_NAME: 'sketch-canvas', CLIENT_IP_HEADER: 'fly-client-ip', TURNSTILE_SITE_KEY: 'site', TURNSTILE_SECRET_KEY: 'secret' };
+
+  it('does nothing off Fly, even with nothing set', () => {
+    expect(() => checkFlySetup({})).not.toThrow();
+  });
+
+  it('passes on Fly when everything is set', () => {
+    expect(() => checkFlySetup(full)).not.toThrow();
+  });
+
+  it.each(['CLIENT_IP_HEADER', 'TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY'])('refuses to start on Fly without %s, naming it', (name) => {
+    expect(() => checkFlySetup({ ...full, [name]: undefined })).toThrow(name);
+    expect(() => checkFlySetup({ ...full, [name]: '   ' })).toThrow(name);
+  });
+
+  it('names every missing setting at once', () => {
+    expect(() => checkFlySetup({ FLY_APP_NAME: 'x' })).toThrow('CLIENT_IP_HEADER, TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY');
   });
 });

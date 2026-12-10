@@ -47,8 +47,9 @@ export const SYNC_LIMITS = {
   newRoomsPerIpPerHour: 20,
   // Rooms one address created that are still in memory. Rooms expire (roomExpiry.ts), but one tiny
   // change an hour keeps a room for up to a day: without this, 20 an hour would let one address
-  // hold every room. The same number as connections per address.
-  liveRoomsPerIp: 10,
+  // hold every room. 3: a person rarely needs more rooms at once, and filling the server's 60 then
+  // takes 20 addresses, each passing a bot check per room.
+  liveRoomsPerIp: 3,
   // Per connection, per window: messages, bytes of drawing (document updates) and bytes of presence.
   windowMs: 10_000,
   maxMessagesPerWindow: 600,
@@ -74,6 +75,8 @@ export const SYNC_LIMITS = {
   // Presence ids one connection may control. A tab has one; thousands of fake ones would show
   // everyone thousands of fake people.
   maxAwarenessIdsPerConn: 4,
+  // Messages y-websocket could not read, per connection. Our app never sends one.
+  maxBadMessages: 5,
 };
 export type SyncLimits = typeof SYNC_LIMITS;
 
@@ -296,6 +299,7 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
     const bytes = { doc: 0, awareness: 0, other: 0 };
     let syncRequests = 0;
     let firstWrite = true;
+    let badMessages = 0;
     ws.on('message', (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
       const at = performance.now();
       if (at - windowStart >= limits.windowMs) {
@@ -334,7 +338,27 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
       if (refused) return cut();
 
       const addedBefore = room.added;
-      for (const handler of handlers) handler.call(ws, data, isBinary);
+      // y-websocket catches a message it can't read and prints the whole error with console.error,
+      // with no limit: a script could fill the log. Its handler runs synchronously, so for exactly
+      // this call its print (one Error object) is caught here instead: counted, logged at most 20 a
+      // minute (telemetry.ts), and a connection sending several is cut. Anything else printed
+      // meanwhile (our own observers log text) still goes to the log.
+      const print = console.error;
+      let unreadable = false;
+      console.error = (...args: unknown[]) => {
+        if (args.length === 1 && args[0] instanceof Error) unreadable = true;
+        else print(...args);
+      };
+      try {
+        for (const handler of handlers) handler.call(ws, data, isBinary);
+      } finally {
+        console.error = print;
+      }
+      if (unreadable) {
+        telemetry.event('bad_message', undefined, roomId);
+        badMessages += 1;
+        if (badMessages >= limits.maxBadMessages) return cut();
+      }
       // Only a write that changed the room can grow it. Over time a connection may also come to
       // control more presence ids than one message claimed.
       const pending = writes && dropPending(room, doc, limits.maxRoomDocBytes);
