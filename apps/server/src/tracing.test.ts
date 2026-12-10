@@ -4,7 +4,7 @@ import path from 'node:path';
 import { RunTree } from 'langsmith';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCostTracker, NotBilledError, type CostEntry } from './cost';
-import { costMetadata, createTracing, NO_TRACING, readTracingConfig, redactImages, type TracingConfig } from './tracing';
+import { costMetadata, createTracing, jobEnding, NO_TRACING, readTracingConfig, redactImages, type TracingConfig } from './tracing';
 
 // No test here touches the network: tracing either is off, or uses a Client whose fetch is a fake
 // that records what would have been sent.
@@ -280,5 +280,95 @@ describe('createTracing', () => {
 
   it('refuses an agent environment LangSmith does not know', () => {
     expect(() => createTracing({ ...CONFIG, destination: { agent: { id: 'a', environment: 'prod' } } })).toThrow();
+  });
+});
+
+describe('jobEnding', () => {
+  it.each([
+    ['done', { outcome: 'done' }],
+    ['stopped', { outcome: 'stopped' }],
+    ['failed', { outcome: 'failed' }],
+  ])('gives the outcome for a %s job', (status, expected) => {
+    expect(jobEnding({ status })).toEqual(expected);
+  });
+
+  it('adds the reason of a failed job', () => {
+    expect(jobEnding({ status: 'failed', error: 'x', reason: 'budget-room' })).toEqual({ outcome: 'failed', reason: 'budget-room' });
+  });
+
+  it.each([
+    ['uppercase', 'Budget-Room'],
+    ['a space', 'a b'],
+    ['an empty string', ''],
+    ['over 40 characters', 'a'.repeat(41)],
+    ['a number', 7],
+    ['an object', { a: 1 }],
+    ['null', null],
+    ['text with a line break', 'x\nsecret'],
+  ])('leaves out a reason that is %s', (_label, reason) => {
+    expect(jobEnding({ status: 'failed', reason })).toEqual({ outcome: 'failed' });
+  });
+
+  it('keeps a reason of exactly 40 characters', () => {
+    expect(jobEnding({ status: 'failed', reason: 'a'.repeat(40) })).toEqual({ outcome: 'failed', reason: 'a'.repeat(40) });
+  });
+
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a string', 'done'],
+    ['a number', 1],
+    ['an empty object', {}],
+    ['an unknown status', { status: 'running' }],
+    ['a status of the wrong type', { status: 1 }],
+  ])('gives nothing for %s', (_label, value) => {
+    expect(jobEnding(value)).toBeNull();
+  });
+});
+
+describe('createTracing job endings', () => {
+  const info = { roomId: 'r', jobId: 'j', cacheHit: false };
+
+  it.each([
+    ['a failure with its reason', { status: 'failed', error: 'The AI took too long. Try again.', reason: 'ai-timeout' }, { outcome: 'failed', reason: 'ai-timeout' }],
+    ['a stopped job', { status: 'stopped' }, { outcome: 'stopped' }],
+    ['a done job', { status: 'done', brief: {}, picture: true }, { outcome: 'done' }],
+  ])('puts how the job ended on its run: %s', async (_label, outcome, expected) => {
+    const { fetch, sent } = fakeLangSmith();
+    const tracing = createTracing(CONFIG, { fetch, jobMetadata: { mode: 'generate' } });
+    await expect(tracing.job(info, async () => outcome)).resolves.toBe(outcome);
+    await tracing.flush();
+    const metadata = byName(await sentRuns(sent), 'generate j')?.extra?.metadata;
+    expect(metadata).toMatchObject({ roomId: 'r', jobId: 'j', mode: 'generate', ...expected });
+    if (!('reason' in expected)) expect(metadata).not.toHaveProperty('reason');
+  });
+
+  it('adds nothing for a result that is not a job outcome', async () => {
+    const { fetch, sent } = fakeLangSmith();
+    const tracing = createTracing(CONFIG, { fetch });
+    await expect(tracing.job(info, async () => 'plain')).resolves.toBe('plain');
+    await tracing.flush();
+    expect(byName(await sentRuns(sent), 'generate j')?.extra?.metadata).not.toHaveProperty('outcome');
+  });
+
+  it('keeps the cost of a paid call on its own run next to the job ending on the job run', async () => {
+    const { fetch, sent } = fakeLangSmith();
+    const tracing = createTracing(CONFIG, { fetch });
+    await pipeline(tracing)('room-1');
+    await tracing.flush();
+    const runs = await sentRuns(sent);
+    expect(byName(runs, 'generate job-1')?.extra?.metadata).toMatchObject({ outcome: 'done' });
+    expect(byName(runs, 'describe_sketch')?.extra?.metadata).toHaveProperty('cost');
+  });
+
+  it('runs and returns the job when the tracer cannot take the ending', async () => {
+    const { fetch } = fakeLangSmith();
+    const tracing = createTracing(CONFIG, { fetch });
+    vi.spyOn(RunTree.prototype, 'metadata', 'set').mockImplementation(() => {
+      throw new Error('tracer broke');
+    });
+    const outcome = { status: 'stopped' };
+    await expect(tracing.job(info, async () => outcome)).resolves.toBe(outcome);
+    expect(logs.join('\n')).toContain('could not add to a run (Error)');
   });
 });

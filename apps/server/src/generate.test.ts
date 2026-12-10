@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp, type AppOptions } from './app';
+import { CLIENT_PROBLEMS, CLIENT_REPORTS_PER_MINUTE, createApp, createPerMinute, MAX_ADDRESSES, type AppOptions } from './app';
+import type { Telemetry } from './telemetry';
 import type { BotCheck } from './botCheck';
 import { createRoomLocks, type RoomLocks } from './roomLocks';
 import { DEFAULT_JOB_LIMITS, IP_LIMIT, MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
@@ -577,7 +578,7 @@ describe('POST /api/generate job outcomes', () => {
       },
     };
     expect((await send(testApp({ describeSketch: fakeDescribe, jobs }))).status).toBe(202);
-    await vi.waitFor(() => expect(written).toEqual([{ status: 'failed', error: 'Could not reach the AI service. Try again later.' }]));
+    await vi.waitFor(() => expect(written).toEqual([{ status: 'failed', error: 'Could not reach the AI service. Try again later.', reason: 'unknown' }]));
   });
 
   it('gives the lock back and answers a fixed 500 when the job cannot be started', async () => {
@@ -633,7 +634,7 @@ describe('POST /api/generate job outcomes', () => {
     const hostile = new Error('x');
     Object.defineProperty(hostile, 'name', { get: () => { throw new Error('gotcha'); } });
     const locks = createRoomLocks();
-    expect(await run({ describeSketch: failing(hostile), locks })).toEqual({ status: 'failed', error: 'Could not reach the AI service. Try again later.' });
+    expect(await run({ describeSketch: failing(hostile), locks })).toEqual({ status: 'failed', error: 'Could not reach the AI service. Try again later.', reason: 'unknown' });
     expect(locks.isBusy('room-1')).toBe(false);
     expect(JSON.stringify(error.mock.calls)).not.toContain('gotcha');
   });
@@ -647,7 +648,7 @@ describe('POST /api/generate job outcomes', () => {
     const a = testApp({ describeSketch: fakeDescribe, makePicture, locks, jobs: j.jobs, jobLimits: { jobTimeoutMs: 30, maxRunningJobs: 8, roomCooldownMs: 0 } });
     expect((await send(a)).status).toBe(202);
     await j.settled();
-    expect(j.finished[0]?.outcome).toEqual({ status: 'failed', error: 'The AI took too long. Try again.' });
+    expect(j.finished[0]?.outcome).toEqual({ status: 'failed', error: 'The AI took too long. Try again.', reason: 'job-timeout' });
     expect(locks.isBusy('room-1')).toBe(false);
     expect(error.mock.calls).toEqual([['generate: failed (JobTimeoutError)']]);
 
@@ -1329,5 +1330,339 @@ describe('bot checks (Turnstile)', () => {
 
   it('asks for no token when the checks are off', async () => {
     expect((await postTo(testApp({ describeSketch: fakeDescribe }), '/api/generate', validBody)).status).toBe(202);
+  });
+});
+
+// Records what the server counts, as [name, label, room].
+function recorder() {
+  const events: Array<[string, string | undefined, string | undefined]> = [];
+  const telemetry: Telemetry = { event: (name, label, room) => void events.push([name, label, room]), render: () => '' };
+  return { events, telemetry };
+}
+
+describe('telemetry: refused generate requests', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const ask = (a: ReturnType<typeof testApp>, body: BodyInit = JSON.stringify(validBody)) =>
+    a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+
+  it.each([
+    ['too-large (body over the limit)', {}, () => JSON.stringify({ ...validBody, image: 'A'.repeat(4 * 1024 * 1024 * 2) }), 'too-large', 413],
+    ['too-large (picture over the side limit)', {}, () => JSON.stringify({ ...validBody, image: pngBase64(MAX_SKETCH_SIDE + 1, 10) }), 'too-large', 413],
+    ['not-set-up', { describeSketch: undefined }, () => JSON.stringify(validBody), 'not-set-up', 503],
+    ['bad-request', {}, () => JSON.stringify({ roomId: 5 }), 'bad-request', 400],
+    ['not-png', {}, () => JSON.stringify({ ...validBody, image: Buffer.from('hello').toString('base64') }), 'not-png', 400],
+    ['room-not-open', { isRoomOpen: () => false }, () => JSON.stringify(validBody), 'room-not-open', 409],
+  ] satisfies Array<[string, Partial<AppOptions>, () => string, string, number]>)('counts %s', async (_label, options, body, reason, status) => {
+    const { events, telemetry } = recorder();
+    const a = testApp({ describeSketch: fakeDescribe, ...options, telemetry });
+    expect((await ask(a, body())).status).toBe(status);
+    expect(events.filter(([name]) => name === 'generate_refused').map(([, label]) => label)).toEqual([reason]);
+  });
+
+  it('counts a failed bot check with the room, and a busy server, a busy room and a cooldown', async () => {
+    const { events, telemetry } = recorder();
+    const check: BotCheck = { verify: async (token) => token === 'good', newRoom: () => ({ roomId: 'x', pass: 'y' }), roomPassValid: () => true };
+    const a = testApp({ describeSketch: () => new Promise(() => {}), botCheck: { siteKey: 'k', check }, telemetry, jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 1, roomCooldownMs: 60_000 } });
+    const send = (body: object) => ask(a, JSON.stringify(body));
+    expect((await send(validBody)).status).toBe(403);
+    expect((await send({ ...validBody, turnstile: 'good' })).status).toBe(202);
+    expect((await send({ ...validBody, turnstile: 'good' })).status).toBe(503); // the one running job fills the server
+    expect(events.filter(([name]) => name === 'generate_refused')).toEqual([
+      ['generate_refused', 'bot-check', 'room-1'],
+      ['generate_refused', 'server-busy', 'room-1'],
+    ]);
+  });
+
+  it('counts room-busy and cooling-down', async () => {
+    const { events, telemetry } = recorder();
+    const a = testApp({ describeSketch: () => new Promise(() => {}), telemetry, clientIp: () => '1.1.1.1', jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 8, roomCooldownMs: 0 } });
+    expect((await ask(a)).status).toBe(202);
+    expect((await ask(a)).status).toBe(409);
+    const cooled = testApp({ describeSketch: fakeDescribe, telemetry, jobLimits: { jobTimeoutMs: 60_000, maxRunningJobs: 8, roomCooldownMs: 60_000 } });
+    expect((await ask(cooled)).status).toBe(202);
+    expect((await ask(cooled)).status).toBe(429);
+    const labels = events.filter(([name]) => name === 'generate_refused').map(([, label]) => label);
+    expect(labels).toEqual(['room-busy', 'cooling-down']);
+  });
+
+  it('counts an address that made too many pictures as "address-limit"', async () => {
+    const { events, telemetry } = recorder();
+    const a = createApp({ describeSketch: fakeDescribe, jobs: fakeJobs().jobs, telemetry, clientIp: () => '1.1.1.1', jobLimits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: 0 } });
+    for (let i = 0; i < IP_LIMIT.max; i += 1) expect((await ask(a, JSON.stringify({ ...validBody, roomId: `room-${i}` }))).status).toBe(202);
+    expect((await ask(a, JSON.stringify({ ...validBody, roomId: 'room-x' }))).status).toBe(429);
+    expect(events.filter(([name]) => name === 'generate_refused')).toEqual([['generate_refused', 'address-limit', 'room-x']]);
+  });
+});
+
+describe('telemetry: how jobs end', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const ID = '3f2b8c1e-9a4d-4e6f-8b7a-1c2d3e4f5a6b';
+  const RECORD: ImageRecord = { kind: 'image', id: ID, url: `/api/images/${ID}.png`, x: 0, y: 0, w: 800, h: 600, createdAt: '2026-11-24T12:00:00.000Z' };
+  const body = JSON.stringify(validBody);
+  const post_ = (a: ReturnType<typeof testApp>) => a.request('/api/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+
+  async function jobEvents(options: Partial<AppOptions>) {
+    const { events, telemetry } = recorder();
+    const j = fakeJobs();
+    expect((await post_(testApp({ ...options, jobs: j.jobs, telemetry }))).status).toBe(202);
+    await j.settled();
+    return events.filter(([name]) => name === 'job' || name === 'picture_made');
+  }
+
+  it('counts a finished job as done with its room, and a made picture', async () => {
+    expect(await jobEvents({ describeSketch: fakeDescribe, makePicture: async () => RECORD })).toEqual([
+      ['job', 'done', 'room-1'],
+      ['picture_made', undefined, undefined],
+    ]);
+  });
+
+  it('counts a done job without a picture step as done only', async () => {
+    expect(await jobEvents({ describeSketch: fakeDescribe })).toEqual([['job', 'done', 'room-1']]);
+  });
+
+  it.each([
+    ['budget-room', async () => { throw new BudgetExceededError('room'); }, undefined],
+    ['budget-total', async () => { throw new BudgetExceededError('global'); }, undefined],
+    ['ai-timeout', async () => { throw new PaidCallTimeoutError(1); }, undefined],
+    ['ai-busy', async () => { throw new NotBilledError(429); }, undefined],
+    ['ai-error', async () => { throw new TypeError('x'); }, undefined],
+    ['content-refused', undefined, async () => { throw new ContentFlaggedError(); }],
+    ['content-refused', undefined, async () => { throw new ImageBlockedError(); }],
+    ['moderation-unavailable', undefined, async () => { throw new ModerationUnavailableError(); }],
+    ['broken-picture', undefined, async () => { throw new InvalidImageError(); }],
+    ['storage', undefined, async () => { throw new PictureStorageError({ cause: new Error('x') }); }],
+  ] satisfies Array<[string, (() => Promise<never>) | undefined, (() => Promise<never>) | undefined]>)('counts a failed job as %s and makes no picture', async (reason, describeFails, pictureFails) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const options: Partial<AppOptions> = describeFails ? { describeSketch: describeFails } : { describeSketch: fakeDescribe, makePicture: pictureFails };
+    expect(await jobEvents(options)).toEqual([['job', reason, 'room-1']]);
+  });
+
+  it.each([
+    ['refused', 'brief-refused'],
+    ['truncated', 'brief-unusable'],
+    ['invalid', 'brief-unusable'],
+  ] as const)('counts a brief that is %s as %s', async (why, label) => {
+    expect(await jobEvents({ describeSketch: async () => ({ ok: false, reason: why }) })).toEqual([['job', label, 'room-1']]);
+  });
+
+  it('counts a job past its deadline as job-timeout, once, and logs the failure once when the work fails late', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let failLate: (e: Error) => void = () => {};
+    const makePicture: MakePicture = () => new Promise<ImageRecord>((_resolve, reject) => { failLate = reject; });
+    const events = await jobEvents({ describeSketch: fakeDescribe, makePicture, jobLimits: { jobTimeoutMs: 30, maxRunningJobs: 8, roomCooldownMs: 0 } });
+    expect(events).toEqual([['job', 'job-timeout', 'room-1']]);
+    failLate(new TypeError('late'));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(error.mock.calls).toEqual([['generate: failed (JobTimeoutError)']]);
+  });
+
+  it('counts a stopped job as stopped, and a picture that arrives after Stop is not counted as made', async () => {
+    const { events, telemetry } = recorder();
+    const j = fakeJobs();
+    let finish: (r: ImageRecord) => void = () => {};
+    const makePicture: MakePicture = () => new Promise<ImageRecord>((resolve) => { finish = resolve; });
+    const a = testApp({ describeSketch: fakeDescribe, makePicture, jobs: j.jobs, telemetry });
+    const res = await post_(a);
+    const { stopCode } = (await res.json()) as { stopCode: string };
+    await vi.waitFor(() => expect(typeof finish).toBe('function'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const stopRes = await a.request('/api/generate/stop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stopCode }) });
+    expect(stopRes.status).toBe(204);
+    await j.settled();
+    finish(RECORD);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events.filter(([name]) => name === 'job' || name === 'picture_made')).toEqual([['job', 'stopped', 'room-1']]);
+  });
+
+  it('does not count picture_made for a cache hit, but still counts the job as done', async () => {
+    const { events, telemetry } = recorder();
+    const j = fakeJobs();
+    const shown = new Map<string, string>();
+    const cache: ResultCache = new Map();
+    const makePicture: MakePicture = async ({ roomId }) => { shown.set(roomId, ID); return RECORD; };
+    const a = testApp({ describeSketch: fakeDescribe, makePicture, cache, latestPictureId: (r) => shown.get(r) ?? null, jobs: j.jobs, telemetry });
+    expect((await post_(a)).status).toBe(202);
+    await j.settled(1);
+    expect((await post_(a)).status).toBe(202);
+    await j.settled(2);
+    expect(events.filter(([name]) => name === 'picture_made')).toHaveLength(1);
+    expect(events.filter(([name]) => name === 'job')).toEqual([['job', 'done', 'room-1'], ['job', 'done', 'room-1']]);
+  });
+
+  it('counts a job whose record cannot be written as "unknown"', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { events, telemetry } = recorder();
+    const jobs: RoomJobs = { open: () => {}, start: () => 'job-1', finish: () => { throw new Error('doc gone'); } };
+    expect((await post_(testApp({ describeSketch: fakeDescribe, jobs, telemetry }))).status).toBe(202);
+    await vi.waitFor(() => expect(events.filter(([name]) => name === 'job').map(([, label]) => label)).toContain('unknown'));
+  });
+
+  it('hands the reason code to the job record (roomJobs then keeps it out of the room)', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const j = fakeJobs();
+    await post_(testApp({ describeSketch: () => Promise.reject(new TypeError('x')), jobs: j.jobs }));
+    await j.settled();
+    expect(j.finished[0]?.outcome).toMatchObject({ status: 'failed', reason: 'ai-error' });
+  });
+});
+
+describe('telemetry: POST /api/rooms', () => {
+  const check = (verified: boolean): BotCheck => ({ verify: async () => verified, newRoom: () => ({ roomId: 'abc123defg', pass: '1.sig' }), roomPassValid: () => true });
+  const rooms = (a: ReturnType<typeof testApp>, body: BodyInit) =>
+    a.request('/api/rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+
+  it.each([
+    ['created', true, { turnstile: 'tok' }, 200],
+    ['bot-check', false, { turnstile: 'tok' }, 403],
+    ['bad-request', true, {}, 400],
+  ])('counts room_start %s', async (result, verified, body, status) => {
+    const { events, telemetry } = recorder();
+    const a = testApp({ botCheck: { siteKey: 'k', check: check(verified) }, telemetry });
+    expect((await rooms(a, JSON.stringify(body))).status).toBe(status);
+    expect(events).toEqual([['room_start', result, undefined]]);
+  });
+
+  it('refuses a body over 4096 bytes with 413 before reading it, and does not count it as a start', async () => {
+    const { events, telemetry } = recorder();
+    const verify = vi.fn(async () => true);
+    const a = testApp({ botCheck: { siteKey: 'k', check: { ...check(true), verify } }, telemetry });
+    const res = await rooms(a, JSON.stringify({ turnstile: 'a'.repeat(5000) }));
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: 'Request too large.' });
+    expect(verify).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  });
+});
+
+describe('POST /api/client-events', () => {
+  const report = (a: ReturnType<typeof testApp>, body: BodyInit, headers: Record<string, string> = { 'Content-Type': 'application/json' }) =>
+    a.request('/api/client-events', { method: 'POST', headers, body });
+
+  it.each(CLIENT_PROBLEMS)('answers 204 and counts %s', async (reason) => {
+    const { events, telemetry } = recorder();
+    const res = await report(testApp({ telemetry }), JSON.stringify({ reason }));
+    expect(res.status).toBe(204);
+    expect(await res.text()).toBe('');
+    expect(events).toEqual([['client_problem', reason, undefined]]);
+  });
+
+  it.each([
+    ['a reason that is not on the list', { reason: 'something-else' }],
+    ['a label-breaking reason', { reason: 'js-error"} 1\nevil' }],
+    ['no reason', {}],
+    ['a number', { reason: 1 }],
+    ['an array', { reason: ['js-error'] }],
+    ['null', null],
+    ['a string body', 'js-error'],
+  ])('answers 400 and counts nothing for %s', async (_label, value) => {
+    const { events, telemetry } = recorder();
+    expect((await report(testApp({ telemetry }), JSON.stringify(value))).status).toBe(400);
+    expect(events).toEqual([]);
+  });
+
+  it('answers 400 for a body that is not JSON', async () => {
+    const { events, telemetry } = recorder();
+    expect((await report(testApp({ telemetry }), '{not json')).status).toBe(400);
+    expect(events).toEqual([]);
+  });
+
+  it('refuses a body over 4096 bytes with 413 and counts nothing', async () => {
+    const { events, telemetry } = recorder();
+    const res = await report(testApp({ telemetry }), JSON.stringify({ reason: 'js-error', pad: 'a'.repeat(5000) }));
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: 'Request too large.' });
+    expect(events).toEqual([]);
+  });
+
+  it('refuses a request from another site that sends text/plain, so it needs a preflight', async () => {
+    const { events, telemetry } = recorder();
+    const res = await report(testApp({ telemetry }), JSON.stringify({ reason: 'js-error' }), { 'Content-Type': 'text/plain', Origin: 'http://evil.test' });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(events).toEqual([]);
+  });
+
+  it('answers 429 after CLIENT_REPORTS_PER_MINUTE per address, counting invalid bodies too (limit before parse)', async () => {
+    const { events, telemetry } = recorder();
+    const a = testApp({ telemetry, clientIp: (c) => c.req.header('x-test-ip') ?? 'none' });
+    const send = (body: string, ip = '1.1.1.1') => report_(a, body, ip);
+    const half = CLIENT_REPORTS_PER_MINUTE / 2;
+    for (let i = 0; i < half; i += 1) expect((await send('junk')).status).toBe(400);
+    for (let i = 0; i < CLIENT_REPORTS_PER_MINUTE - half; i += 1) expect((await send(JSON.stringify({ reason: 'js-error' }))).status).toBe(204);
+    const over = await send(JSON.stringify({ reason: 'js-error' }));
+    expect(over.status).toBe(429);
+    expect((await send('junk')).status).toBe(429); // junk is refused by the limit, not parsed
+    expect(events).toHaveLength(CLIENT_REPORTS_PER_MINUTE - half);
+    expect((await send(JSON.stringify({ reason: 'js-error' }), '2.2.2.2')).status).toBe(204); // another address is not affected
+  });
+
+  function report_(a: ReturnType<typeof testApp>, body: string, ip: string) {
+    return a.request('/api/client-events', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-test-ip': ip }, body });
+  }
+});
+
+describe('createPerMinute', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('allows max per address a minute, then refuses, and allows again once the minute has passed', () => {
+    let time = 0;
+    const allow = createPerMinute(2, () => time);
+    expect([allow('a'), allow('a'), allow('a'), allow('b')]).toEqual([true, true, false, true]);
+    time = 59_999;
+    expect(allow('a')).toBe(false);
+    time = 60_000;
+    expect(allow('a')).toBe(true);
+  });
+
+  it('does not count a refused attempt toward the minute', () => {
+    let time = 0;
+    const allow = createPerMinute(1, () => time);
+    expect(allow('a')).toBe(true);
+    time = 30_000;
+    for (let i = 0; i < 5; i += 1) expect(allow('a')).toBe(false);
+    time = 60_000; // the first one is a minute old, however many were refused since
+    expect(allow('a')).toBe(true);
+  });
+
+  it('stays bounded: more than MAX_ADDRESSES addresses in one minute clears the table instead of growing without end', () => {
+    const allow = createPerMinute(1, () => 1000);
+    for (let i = 0; i <= MAX_ADDRESSES + 5; i += 1) allow(`ip-${i}`);
+    // The table was cleared when it passed the cap: an early address is forgotten and allowed again.
+    expect(allow('ip-0')).toBe(true);
+    // An address added after the clear is still counted.
+    const last = `ip-${MAX_ADDRESSES + 5}`;
+    expect(allow(last)).toBe(false);
+  });
+
+  it('sweeps old addresses once the table is over the cap, keeping those that are still recent', () => {
+    let time = 0;
+    const allow = createPerMinute(1, () => time);
+    for (let i = 0; i < MAX_ADDRESSES; i += 1) allow(`old-${i}`);
+    time = 100_000;
+    allow('recent'); // table is now MAX_ADDRESSES + 1: over the cap
+    allow('another'); // triggers the sweep: the old ones are dropped
+    expect(allow('recent')).toBe(false); // still remembered
+    expect(allow('old-0')).toBe(true); // forgotten (and they were over a minute old anyway)
+  });
+
+  it('sweeps at most once a minute, then clears if still over the cap', () => {
+    let time = 0;
+    const allow = createPerMinute(1, () => time);
+    for (let i = 0; i < MAX_ADDRESSES + 1; i += 1) allow(`ip-${i}`); // all at t=0; over the cap
+    time = 10;
+    allow('x'); // first sweep (swept starts at 0, 10 < 60000: throttled) -> over the cap -> cleared
+    expect(allow('ip-1')).toBe(true); // table was cleared
+  });
+});
+
+describe('telemetry: unhandled errors', () => {
+  it('counts a server_error when a route throws', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { events, telemetry } = recorder();
+    const a = testApp({ telemetry });
+    a.get('/api/boom', () => { throw new Error('x'); });
+    expect((await a.request('/api/boom')).status).toBe(500);
+    expect(events).toEqual([['server_error', undefined, undefined]]);
+    vi.restoreAllMocks();
   });
 });

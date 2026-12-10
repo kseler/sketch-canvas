@@ -44,6 +44,7 @@ export function createRoomExpiry({
   close,
   cleanUp,
   knownRooms = () => [],
+  onExpired = () => {},
   idleMs = ROOM_IDLE_MS,
   maxAgeMs = MAX_AGE_MS,
   now = Date.now,
@@ -55,6 +56,8 @@ export function createRoomExpiry({
   cleanUp: (roomId: string) => Promise<void>;
   // Rooms with pictures on disk (roomImages.rooms), including ones without a document.
   knownRooms?: () => Iterable<string>;
+  // Told about each room that expired (counted for /metrics). Never thrown out of a sweep.
+  onExpired?: (why: ExpiryReason) => void;
   idleMs?: number;
   maxAgeMs?: number;
   now?: () => number;
@@ -84,6 +87,7 @@ export function createRoomExpiry({
       doc.destroy();
       cleanUpLater(roomId);
     }
+    onExpired(why); // last: a throw here can't stop the room from closing
   }
 
   return {

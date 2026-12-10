@@ -587,3 +587,189 @@ describe('limits', () => {
     expect(ok.readyState).toBe(WebSocket.OPEN);
   });
 });
+
+describe('telemetry', () => {
+  let n = 0;
+  const room = () => `telemetry-${Date.now()}-${++n}`;
+  const servers: Array<{ http: Server; wss: WebSocketServer }> = [];
+  const sockets: WebSocket[] = [];
+  afterEach(async () => {
+    sockets.splice(0).forEach((c) => c.terminate());
+    for (const s of servers.splice(0)) {
+      s.wss.clients.forEach((c) => c.terminate());
+      await new Promise<void>((resolve) => s.wss.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        s.http.close(() => resolve());
+        s.http.closeAllConnections();
+      });
+    }
+  });
+
+  // Records every event the server counts, as [name, label, room].
+  function recorder() {
+    const events: Array<[string, string | undefined, string | undefined]> = [];
+    const event = vi.fn((name: string, label?: string, roomId?: string) => void events.push([name, label, roomId]));
+    return { events, telemetry: { event, render: () => '' } as unknown as NonNullable<SyncOptions['telemetry']> };
+  }
+  async function start(options: SyncOptions, openRoom: (roomId: string) => void = () => {}): Promise<number> {
+    const http = createServer();
+    servers.push({ http, wss: attachYjsSync(http, openRoom, options) });
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+    return (http.address() as AddressInfo).port;
+  }
+  // Opens a connection and waits until it is closed (refused) or has had a moment to be accepted.
+  function connect_(p: number, name: string, headers: Record<string, string> = {}): WebSocket {
+    const ws = new WebSocket(`ws://127.0.0.1:${p}/${name}`, { headers });
+    ws.on('error', () => {});
+    sockets.push(ws);
+    return ws;
+  }
+  const opened = (ws: WebSocket) => new Promise<void>((resolve) => ws.once('message', () => resolve())); // the first sync message: the server took us
+  const closed = (ws: WebSocket) => new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)));
+
+  it('counts a new room and its first connection, and for a second person only the connection', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ telemetry });
+    const name = room();
+    const first = connect_(p, name);
+    await opened(first);
+    const second = connect_(p, name);
+    await opened(second);
+    expect(events).toEqual([
+      ['room_created', undefined, undefined],
+      ['connection_opened', undefined, undefined],
+      ['connection_opened', undefined, undefined],
+    ]);
+  });
+
+  it.each([
+    ['room full', { limits: { perRoom: 1 } }, CLOSE.roomFull.code, 'room-full'],
+    ['too many from one address', { limits: { perIp: 1 }, clientIp: () => '9.9.9.9' }, CLOSE.tooManyFromIp.code, 'too-many-connections'],
+  ] satisfies Array<[string, SyncOptions, number, string]>)('counts a connection refused for "%s" under the close reason with dashes, with the room', async (_label, options, code, reason) => {
+    const { events, telemetry } = recorder();
+    const p = await start({ ...options, telemetry });
+    const name = room();
+    await opened(connect_(p, name));
+    expect(await closed(connect_(p, name))).toBe(code);
+    expect(events).toContainEqual(['connection_refused', reason, name]);
+  });
+
+  it('counts an address that opens too many connections a minute, without a room (it is refused before the room is read)', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ limits: { attemptsPerIpPerMinute: 1 }, clientIp: () => '9.9.9.8', telemetry });
+    await opened(connect_(p, room()));
+    expect(await closed(connect_(p, room()))).toBe(CLOSE.tooManyFromIp.code);
+    expect(events).toContainEqual(['connection_refused', 'too-many-connections', undefined]);
+  });
+
+  it('does not count a refused connection as opened', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ limits: { perRoom: 1 }, telemetry });
+    const name = room();
+    await opened(connect_(p, name));
+    await closed(connect_(p, name));
+    expect(events.filter(([e]) => e === 'connection_opened')).toHaveLength(1);
+    expect(events.filter(([e]) => e === 'room_created')).toHaveLength(1);
+  });
+
+  it('counts a connection to an expired room with the reason, so idle and age differ', async () => {
+    const { events, telemetry } = recorder();
+    let why: 'idle' | 'age' = 'idle';
+    const p = await start({ expiryReason: () => why, telemetry });
+    const idle = room();
+    await closed(connect_(p, idle));
+    why = 'age';
+    const old = room();
+    await closed(connect_(p, old));
+    expect(events).toEqual([
+      ['connection_refused', 'room-expired', idle],
+      ['connection_refused', 'room-too-old', old],
+    ]);
+  });
+
+  it('counts a new room without a pass as "room-not-open", and does not count a room created', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ newRoomAllowed: () => false, telemetry });
+    const name = room();
+    await closed(connect_(p, name));
+    expect(events).toEqual([['connection_refused', 'room-not-open', name]]);
+  });
+
+  it('counts a new room when the server holds the most rooms as "server-full"', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ limits: { maxRooms: 0 }, telemetry });
+    const name = room();
+    await closed(connect_(p, name));
+    expect(events).toEqual([['connection_refused', 'server-full', name]]);
+  });
+
+  it('counts a refused new room (too many new rooms) without counting room_created', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ limits: { newRoomsPerIpPerHour: 1 }, clientIp: () => '9.9.9.7', telemetry });
+    await opened(connect_(p, room()));
+    const name = room();
+    await closed(connect_(p, name));
+    expect(events).toContainEqual(['connection_refused', 'too-many-new-rooms', name]);
+    expect(events.filter(([e]) => e === 'room_created')).toHaveLength(1);
+  });
+
+  it('counts a page from another origin as "origin"', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ allowedOrigins: ['http://ok.test'], telemetry });
+    await new Promise<void>((resolve) => connect_(p, room(), { Origin: 'http://evil.test' }).once('close', () => resolve()));
+    expect(events).toEqual([['connection_refused', 'origin', undefined]]);
+  });
+
+  it('counts a room id the web app would never make as "bad-room-id", with no room in the event', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ telemetry });
+    await closed(connect_(p, 'Not-A-Valid-Room'));
+    expect(events).toEqual([['connection_refused', 'bad-room-id', undefined]]);
+  });
+
+  it('counts a connection dropped when opening its room throws as "error", with the room', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ telemetry }, () => {
+      throw new Error('boom');
+    });
+    const name = room();
+    await closed(connect_(p, name));
+    expect(events).toContainEqual(['connection_refused', 'error', name]);
+  });
+
+  it('counts a connection cut for sending too much as "too-much-data", with the room', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ limits: { maxBufferedBytes: -1 }, telemetry });
+    const name = room();
+    const ws = connect_(p, name);
+    await opened(ws);
+    const done = closed(ws);
+    ws.send(Buffer.from([0, 0, 1, 0]));
+    expect(await done).toBe(CLOSE.tooMuch.code);
+    expect(events).toContainEqual(['connection_cut', 'too-much-data', name]);
+  });
+
+  it('counts a socket that broke without closing as dropped, and a normal close as nothing', async () => {
+    const { events, telemetry } = recorder();
+    const p = await start({ telemetry });
+    // 1000 (done) and 1001 (going away: what a browser sends when the tab closes) are normal.
+    for (const code of [1000, 1001]) {
+      const polite = connect_(p, room());
+      await opened(polite);
+      polite.close(code);
+      await closed(polite);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events.filter(([e]) => e === 'connection_dropped')).toHaveLength(0);
+
+    const broken = connect_(p, room());
+    await opened(broken);
+    broken.terminate(); // no closing handshake: the server sees code 1006
+    await vi.waitFor(() => expect(events.filter(([e]) => e === 'connection_dropped')).toHaveLength(1));
+  });
+
+  it('works without a telemetry option', async () => {
+    const p = await start({});
+    await opened(connect_(p, room()));
+  });
+});

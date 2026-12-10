@@ -175,3 +175,30 @@ describe('createRoomJobs stopped jobs', () => {
     expect(s.job('room-1')).toEqual({ kind: 'job', id, status: 'stopped', startedAt: T0.toISOString(), finishedAt: T1.toISOString() });
   });
 });
+
+describe('createRoomJobs failure reasons', () => {
+  it('keeps the reason code out of the room: the shared record has the message but no reason', () => {
+    const s = setup();
+    const id = s.jobs.start('room-1');
+    s.jobs.finish('room-1', id, { status: 'failed', error: 'The AI took too long. Try again.', reason: 'ai-timeout' });
+    const record = s.job('room-1');
+    expect(record).toMatchObject({ id, status: 'failed', error: 'The AI took too long. Try again.' });
+    expect(record).not.toHaveProperty('reason');
+    expect(JSON.stringify(s.getDoc('room-1').getMap(JOB_MAP).toJSON())).not.toContain('ai-timeout');
+  });
+
+  it('still writes a failure that has no reason', () => {
+    const s = setup();
+    const id = s.jobs.start('room-1');
+    s.jobs.finish('room-1', id, { status: 'failed', error: 'Busy' });
+    expect(s.job('room-1')).toMatchObject({ id, status: 'failed', error: 'Busy' });
+  });
+
+  it('keeps the meter on a failed job while dropping its reason', () => {
+    const s = setup();
+    const meter = { usd: 0.01, estimated: false, inputTokens: 1, outputTokens: 2, cacheHit: false, roomSpentUsd: 0.05, roomBudgetUsd: 0.5 };
+    s.jobs.finish('room-1', s.jobs.start('room-1'), { status: 'failed', error: 'x', reason: 'storage' }, meter);
+    expect(s.job('room-1')).toMatchObject({ status: 'failed', meter });
+    expect(s.job('room-1')).not.toHaveProperty('reason');
+  });
+});

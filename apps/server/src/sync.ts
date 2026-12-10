@@ -3,6 +3,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { docs, setupWSConnection } from 'y-websocket/bin/utils';
 import * as Y from 'yjs';
 import { ROOM_ID } from './roomId';
+import { NO_TELEMETRY, type Telemetry } from './telemetry';
 
 // A broken frame from a client (bad bits, invalid UTF-8, too large) makes the ws library emit
 // 'error' on that socket. An 'error' event with no listener throws, and an uncaught throw stops
@@ -112,8 +113,13 @@ export type SyncOptions = {
   // Whether this connection may create the room (it isn't in memory yet): with bot checks on, only
   // with a valid room pass (botCheck.ts). Without it, anyone may, within the other limits.
   newRoomAllowed?: (roomId: string, req: IncomingMessage) => boolean;
+  // Counts rooms, connections and refusals for /metrics (telemetry.ts).
+  telemetry?: Telemetry;
   limits?: Partial<SyncLimits>;
 };
+
+// A close reason as a metrics label: "room full" → "room-full".
+const labelOf = (why: { reason: string }): string => why.reason.replaceAll(' ', '-');
 
 // y-websocket's first byte of a message: 0 = document sync, 1 = presence (awareness).
 const MESSAGE_SYNC = 0;
@@ -238,6 +244,7 @@ function awarenessCount(bytes: Uint8Array): number | null {
 export function attachYjsSync(server: Server, openRoom: (roomId: string) => void, options: SyncOptions = {}): WebSocketServer {
   const limits = { ...SYNC_LIMITS, ...options.limits };
   const clientIp = options.clientIp ?? ((req: IncomingMessage) => req.socket.remoteAddress ?? 'unknown');
+  const telemetry = options.telemetry ?? NO_TELEMETRY;
   const perIp = new Map<string, number>();
   // Recent times per address: rooms it created (an hour) and connection attempts (a minute).
   const newRooms = new Map<string, number[]>();
@@ -274,7 +281,11 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
 
   // Puts our checks in front of y-websocket's own message handler: a message over a limit is
   // refused before it is applied to the room or sent on to the others.
-  function checkMessages(ws: WebSocket, doc: NonNullable<ReturnType<typeof docs.get>>): void {
+  function checkMessages(ws: WebSocket, doc: NonNullable<ReturnType<typeof docs.get>>, roomId: string): void {
+    const cut = () => {
+      closeWith(ws, CLOSE.tooMuch);
+      telemetry.event('connection_cut', labelOf(CLOSE.tooMuch), roomId);
+    };
     const handlers = ws.listeners('message') as Array<(data: unknown, isBinary: boolean) => void>;
     ws.removeAllListeners('message');
     const room = trackRoomSize(doc);
@@ -297,7 +308,7 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
       const step = message[1];
       // Unknown types, and sync messages that aren't step 1, step 2 or an update, are refused.
       if (type === undefined || !KNOWN_TYPES.has(type) || (type === MESSAGE_SYNC && (step === undefined || step > SYNC_UPDATE))) {
-        return closeWith(ws, CLOSE.tooMuch);
+        return cut();
       }
       const writes = type === MESSAGE_SYNC && step !== SYNC_STEP_1;
       messages += 1;
@@ -319,7 +330,7 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
         ws.bufferedAmount > limits.maxBufferedBytes ||
         (writes && message.length > OVER_LIMIT_WRITE_BYTES && stillOver(room, doc, limits)) ||
         (writes && message.length > SMALL_WRITE_BYTES && mayOverflow(room, doc, limits, message.length));
-      if (refused) return closeWith(ws, CLOSE.tooMuch);
+      if (refused) return cut();
 
       const addedBefore = room.added;
       for (const handler of handlers) handler.call(ws, data, isBinary);
@@ -327,7 +338,7 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
       // control more presence ids than one message claimed.
       const pending = writes && dropPending(room, doc, limits.maxRoomDocBytes);
       const grew = room.added > addedBefore && grewPastLimit(room, doc, limits);
-      if (pending || grew || (doc.conns.get(ws)?.size ?? 0) > limits.maxAwarenessIdsPerConn) closeWith(ws, CLOSE.tooMuch);
+      if (pending || grew || (doc.conns.get(ws)?.size ?? 0) > limits.maxAwarenessIdsPerConn) cut();
     });
   }
 
@@ -336,6 +347,12 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
     // This runs inside the 'upgrade' event, so a throw here would also stop the process. Drop just
     // this connection instead. (No global uncaughtException handler: after an unknown error the
     // process may be broken, and crashing so a supervisor restarts it is safer.)
+    // Refuses with one of our close codes, counted by reason. `room` only once it is a valid id.
+    let room: string | undefined;
+    const refuse = (why: { code: number; reason: string }) => {
+      closeWith(ws, why);
+      telemetry.event('connection_refused', labelOf(why), room);
+    };
     try {
       // The same room name setupWSConnection uses: the URL path without the leading slash or query.
       // Only room names the web app makes (and /api/generate accepts). Anything else would still
@@ -345,32 +362,38 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
       const now = Date.now();
       const attemptAllowed = underLimit(attempts, ip, now, MINUTE, limits.attemptsPerIpPerMinute);
       attempts.get(ip)?.push(now);
-      if (!attemptAllowed) return closeWith(ws, CLOSE.tooManyFromIp);
+      if (!attemptAllowed) return refuse(CLOSE.tooManyFromIp);
       const roomId = roomNameFromUrl(req.url);
       if (!ROOM_ID.test(roomId)) {
+        telemetry.event('connection_refused', 'bad-room-id');
         ws.terminate();
         return;
       }
+      room = roomId;
       const expiredWhy = options.expiryReason?.(roomId);
-      if (expiredWhy) return closeWith(ws, closeForExpiry(expiredWhy));
+      if (expiredWhy) return refuse(closeForExpiry(expiredWhy));
       const isNew = !docs.has(roomId);
-      if (isNew && options.newRoomAllowed && !options.newRoomAllowed(roomId, req)) return closeWith(ws, CLOSE.notVerified);
-      if (isNew && docs.size >= limits.maxRooms) return closeWith(ws, CLOSE.serverFull);
-      if ((docs.get(roomId)?.conns.size ?? 0) >= limits.perRoom) return closeWith(ws, CLOSE.roomFull);
+      if (isNew && options.newRoomAllowed && !options.newRoomAllowed(roomId, req)) return refuse(CLOSE.notVerified);
+      if (isNew && docs.size >= limits.maxRooms) return refuse(CLOSE.serverFull);
+      if ((docs.get(roomId)?.conns.size ?? 0) >= limits.perRoom) return refuse(CLOSE.roomFull);
       const fromIp = perIp.get(ip) ?? 0;
-      if (fromIp >= limits.perIp) return closeWith(ws, CLOSE.tooManyFromIp);
-      if (isNew && !underLimit(newRooms, ip, now, HOUR, limits.newRoomsPerIpPerHour)) return closeWith(ws, CLOSE.tooManyNewRooms);
+      if (fromIp >= limits.perIp) return refuse(CLOSE.tooManyFromIp);
+      if (isNew && !underLimit(newRooms, ip, now, HOUR, limits.newRoomsPerIpPerHour)) return refuse(CLOSE.tooManyNewRooms);
       if (isNew) {
         const created = liveRoomsOf(ip);
-        if (created.size >= limits.liveRoomsPerIp) return closeWith(ws, CLOSE.tooManyNewRooms);
+        if (created.size >= limits.liveRoomsPerIp) return refuse(CLOSE.tooManyNewRooms);
         newRooms.get(ip)?.push(now);
         created.add(roomId);
+        telemetry.event('room_created');
       }
+      telemetry.event('connection_opened');
       perIp.set(ip, fromIp + 1);
-      ws.on('close', () => {
+      ws.on('close', (code: number) => {
         const left = (perIp.get(ip) ?? 1) - 1;
         if (left > 0) perIp.set(ip, left);
         else perIp.delete(ip);
+        // 1006: the socket broke without a closing handshake (network gone, tab killed, an error).
+        if (code === 1006) telemetry.event('connection_dropped');
       });
 
       openRoom(roomId);
@@ -380,9 +403,10 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
         ws.terminate(); // can't happen; if it does, never leave a socket without the limits
         return;
       }
-      checkMessages(ws, doc);
+      checkMessages(ws, doc, roomId);
     } catch {
       ws.terminate();
+      telemetry.event('connection_refused', 'error', room);
     }
   });
 
@@ -391,6 +415,7 @@ export function attachYjsSync(server: Server, openRoom: (roomId: string) => void
     // and a page can't fake it; a script can, which is what the other limits are for.
     const origin = req.headers.origin;
     if (options.allowedOrigins && (origin === undefined || !options.allowedOrigins.includes(origin))) {
+      telemetry.event('connection_refused', 'origin');
       socket.on('error', () => {}); // a reset while we answer must not throw
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;

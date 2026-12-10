@@ -1,4 +1,5 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 import { MAX_TOKEN_LENGTH, type BotCheck } from './botCheck';
@@ -10,6 +11,7 @@ import type { ResultCache } from './resultCache';
 import { createGenerateRoute, type JobLimits, type RoomSpend, type TraceJob } from './generate';
 import type { RoomJobs } from './roomJobs';
 import { createRoomLocks, type RoomLocks } from './roomLocks';
+import { NO_TELEMETRY, type Telemetry } from './telemetry';
 
 export type AppOptions = {
   // Web pages that may call the API from a browser. In development the web app goes through
@@ -41,9 +43,22 @@ export type AppOptions = {
   // Turnstile bot checks (botCheck.ts) and the public site key the page needs for them. Without it,
   // no checks: new rooms and Generate work as before.
   botCheck?: { siteKey: string; check: BotCheck };
+  // Counters for /metrics and failure log lines (telemetry.ts). Without it, nothing is counted.
+  telemetry?: Telemetry;
 };
 
 const NewRoomRequest = z.object({ turnstile: z.string().min(1).max(MAX_TOKEN_LENGTH) });
+
+// Problems only the browser sees (apps/web/src/lib/report.ts sends them). A fixed list: no free
+// text, so nothing personal and nothing a script could fill the counters' labels with. Anyone can
+// send these, so the counts are hints for debugging, not numbers to alert on.
+export const CLIENT_PROBLEMS = ['ws-unreachable', 'reconnect-loop', 'turnstile-blocked', 'turnstile-failed', 'js-error'] as const;
+const ClientProblem = z.object({ reason: z.enum(CLIENT_PROBLEMS) });
+// Reports one address may send a minute. A tab sends each problem at most once per page load.
+export const CLIENT_REPORTS_PER_MINUTE = 30;
+// The small JSON routes' bodies (a token or a reason): refused unread above this.
+const SMALL_BODY_BYTES = 4_096;
+const smallBody = bodyLimit({ maxSize: SMALL_BODY_BYTES, onError: (c) => c.json({ error: 'Request too large.' }, 413) });
 
 // CORS alone does not stop a request: it only stops the browser from reading the answer, and it
 // asks first (a preflight) only for "non-simple" requests. A page on another site can still send
@@ -88,8 +103,10 @@ export function createApp({
   roomSpend,
   clientIp,
   botCheck,
+  telemetry = NO_TELEMETRY,
 }: AppOptions): Hono {
   const app = new Hono();
+  const reports = createPerMinute(CLIENT_REPORTS_PER_MINUTE);
   // Lets the listed origins read our answers. Other sites can't read them, and can't send JSON
   // without a preflight, which fails for them. CORS only binds browsers: curl or a script ignores
   // it, which is what the rate limits and the invite code are for (Nov 30).
@@ -100,17 +117,32 @@ export function createApp({
   // What the page needs to know before it runs a bot check. The site key is public by design.
   app.get('/api/config', (c) => c.json({ turnstileSiteKey: botCheck?.siteKey ?? null }));
   // A new room, after a passed bot check: its id and the pass that lets the room server create it.
-  app.post('/api/rooms', async (c) => {
+  app.post('/api/rooms', smallBody, async (c) => {
     if (!botCheck) return c.json({ error: 'Not found.' }, 404);
     const parsed = NewRoomRequest.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.json({ error: 'Bad request.' }, 400);
+    if (!parsed.success) {
+      telemetry.event('room_start', 'bad-request');
+      return c.json({ error: 'Bad request.' }, 400);
+    }
     if (!(await botCheck.check.verify(parsed.data.turnstile, 'room', clientIp?.(c)))) {
+      telemetry.event('room_start', 'bot-check');
       return c.json({ error: 'Could not confirm you are human. Try again.' }, 403);
     }
+    telemetry.event('room_start', 'created');
     return c.json(botCheck.check.newRoom());
   });
+  // A problem the browser saw: counted and logged (telemetry.ts), nothing else.
+  app.post('/api/client-events', smallBody, async (c) => {
+    // Limited before the body is read, so junk counts against the limit too.
+    const ip = clientIp?.(c);
+    if (ip !== undefined && !reports(ip)) return c.json({ error: 'Too many reports.' }, 429);
+    const parsed = ClientProblem.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Bad request.' }, 400);
+    telemetry.event('client_problem', parsed.data.reason);
+    return c.body(null, 204);
+  });
   const limits = jobLimits ? { limits: jobLimits } : {};
-  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, latestPictureId, cache, isRoomOpen, traceJob, roomSpend, clientIp, botCheck: botCheck?.check, ...limits }));
+  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, latestPictureId, cache, isRoomOpen, traceJob, roomSpend, clientIp, botCheck: botCheck?.check, telemetry, ...limits }));
   // A stored picture. Only names our store writes can match (UUID + .png), so no other file can be
   // read. nosniff: browsers must treat it as the PNG we say it is, never guess another type.
   app.get('/api/images/:file', async (c) => {
@@ -128,8 +160,31 @@ export function createApp({
   });
   // Anything a route didn't handle: a fixed reply, and only the error's name in the log.
   app.onError((error, c) => {
+    telemetry.event('server_error');
     console.error(`unhandled error: ${error.name}`);
     return c.json({ error: 'Something went wrong.' }, 500);
   });
   return app;
+}
+
+// Whether an address may send another one this minute (and counts it if so). The map is swept at
+// most once a minute; if it is still over MAX_ADDRESSES after that (a flood from many addresses),
+// it is emptied: the limit is forgotten for a minute rather than letting memory grow.
+export const MAX_ADDRESSES = 10_000;
+export function createPerMinute(max: number, now: () => number = Date.now): (ip: string) => boolean {
+  const times = new Map<string, number[]>();
+  let swept = 0;
+  return (ip) => {
+    const at = now();
+    if (times.size > MAX_ADDRESSES && at - swept >= 60_000) {
+      swept = at;
+      for (const [key, list] of times) if (list.every((t) => at - t >= 60_000)) times.delete(key);
+    }
+    if (times.size > MAX_ADDRESSES) times.clear();
+    const recent = (times.get(ip) ?? []).filter((t) => at - t < 60_000);
+    const allowed = recent.length < max;
+    if (allowed) recent.push(at);
+    times.set(ip, recent);
+    return allowed;
+  };
 }
