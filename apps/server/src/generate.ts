@@ -80,10 +80,14 @@ function areaOf(image: SketchImage) {
 
 export type JobLimits = { jobTimeoutMs: number; maxRunningJobs: number; roomCooldownMs: number };
 
-// Generate requests one address may start per hour (with a client address: see clientIp below).
-// The budget caps bound the money; this stops one person or script from using a whole day's
-// budget, across rooms, in minutes.
-export const IP_LIMIT = { max: 20, windowMs: 60 * 60 * 1000 };
+// Generate requests one address may start per hour, and per day (with a client address: see clientIp
+// below). The budget caps bound the money; this stops one person or script from using a big share
+// of a day's budget: 10 pictures (about $0.18) is under a tenth of the $2 daily cap.
+// `maxAddresses`: addresses remembered at once. Past this (a flood from many addresses) the oldest
+// are forgotten rather than the list grown, except those at their daily limit (each of those made
+// 10 pictures, so the budget caps keep them few).
+export const IP_LIMIT = { max: 5, windowMs: 60 * 60 * 1000, maxPerDay: 10, maxAddresses: 10_000 };
+const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_JOB_LIMITS: JobLimits = { jobTimeoutMs: JOB_TIMEOUT_MS, maxRunningJobs: MAX_RUNNING_JOBS, roomCooldownMs: ROOM_COOLDOWN_MS };
 
 // The whole job ran past JOB_TIMEOUT_MS.
@@ -222,7 +226,7 @@ export function createGenerateRoute({
   roomSpend?: RoomSpend;
   // The request's client address (clientIp.ts). Without it there is no per-address limit.
   clientIp?: (c: Context) => string;
-  ipLimit?: { max: number; windowMs: number };
+  ipLimit?: typeof IP_LIMIT;
   // Turnstile (botCheck.ts): every Generate must carry a token it accepts. Without it, no check.
   botCheck?: BotCheck;
   // Counts refused requests and how jobs end, for /metrics (telemetry.ts).
@@ -233,16 +237,27 @@ export function createGenerateRoute({
   const stops = new Map<string, AbortController>();
   // Rooms whose last job ended less than roomCooldownMs ago. Each entry removes itself.
   const cooling = new Set<string>();
-  // Start times of the accepted requests per address, within the last ipLimit.windowMs.
+  // Start times of the accepted requests per address, within the last day.
   const byIp = new Map<string, number[]>();
-  // Whether this address may start another job now. Old entries are dropped as it goes.
-  function ipAllowed(ip: string, now: number): boolean {
-    // Many addresses that never came back: drop the stale ones in one sweep.
-    if (byIp.size > 10_000) for (const [key, times] of byIp) if (times.every((t) => now - t >= ipLimit.windowMs)) byIp.delete(key);
-    const recent = (byIp.get(ip) ?? []).filter((t) => now - t < ipLimit.windowMs);
-    if (recent.length === 0) byIp.delete(ip);
-    else byIp.set(ip, recent);
-    return recent.length < ipLimit.max;
+  let swept = 0;
+  // Which limit this address has reached ('hour' or 'day'), or null if it may start another job.
+  // Old entries are dropped as it goes.
+  function ipLimitReached(ip: string, now: number): 'hour' | 'day' | null {
+    if (byIp.size > ipLimit.maxAddresses && now - swept >= 60_000) {
+      swept = now;
+      for (const [key, times] of byIp) if (times.every((t) => now - t >= DAY_MS)) byIp.delete(key);
+    }
+    if (byIp.size > ipLimit.maxAddresses) {
+      for (const [key, times] of byIp) {
+        if (byIp.size <= ipLimit.maxAddresses) break;
+        if (times.length < ipLimit.maxPerDay) byIp.delete(key);
+      }
+    }
+    const today = (byIp.get(ip) ?? []).filter((t) => now - t < DAY_MS);
+    if (today.length === 0) byIp.delete(ip);
+    else byIp.set(ip, today);
+    if (today.length >= ipLimit.maxPerDay) return 'day';
+    return today.filter((t) => now - t < ipLimit.windowMs).length >= ipLimit.max ? 'hour' : null;
   }
 
   function coolDown(roomId: string): void {
@@ -416,7 +431,9 @@ export function createGenerateRoute({
       if (cooling.has(roomId)) return refuse(c, 'cooling-down', 429, 'Wait a few seconds before generating again.', roomId);
       const ip = clientIp?.(c);
       const now = Date.now();
-      if (ip !== undefined && !ipAllowed(ip, now)) return refuse(c, 'address-limit', 429, 'You have made a lot of pictures. Try again in an hour.', roomId);
+      const reached = ip !== undefined ? ipLimitReached(ip, now) : null;
+      if (reached === 'hour') return refuse(c, 'address-limit', 429, 'You have made a lot of pictures. Try again in an hour.', roomId);
+      if (reached === 'day') return refuse(c, 'address-daily-limit', 429, "You have made today's pictures. Try again tomorrow.", roomId);
 
       // One generation at a time per room. Taken only for a valid request, and given back when
       // the job ends (run's finally), not when this answer goes out.

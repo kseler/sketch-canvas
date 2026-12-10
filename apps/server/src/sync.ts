@@ -47,8 +47,9 @@ export const SYNC_LIMITS = {
   newRoomsPerIpPerHour: 20,
   // Rooms one address created that are still in memory. Rooms expire (roomExpiry.ts), but one tiny
   // change an hour keeps a room for up to a day: without this, 20 an hour would let one address
-  // hold every room. The same number as connections per address.
-  liveRoomsPerIp: 10,
+  // hold every room. 3: a person rarely needs more rooms at once, and filling the server's 60 then
+  // takes 20 addresses, each passing a bot check per room.
+  liveRoomsPerIp: 3,
   // Per connection, per window: messages, bytes of drawing (document updates) and bytes of presence.
   windowMs: 10_000,
   maxMessagesPerWindow: 600,
