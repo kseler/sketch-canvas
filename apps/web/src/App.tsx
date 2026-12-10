@@ -13,6 +13,7 @@ import { useNote } from './hooks/useNote';
 import { usePeople } from './hooks/usePeople';
 import { useRoomName } from './hooks/useRoomName';
 import { useUndo } from './hooks/useUndo';
+import { getBotToken } from './lib/botCheck';
 import { exportSketch } from './lib/exportSketch';
 import { requestGenerate, requestStop } from './lib/generateClient';
 import { budgetUsedPercent, isActive, jobMeter, jobText } from './lib/jobs';
@@ -145,7 +146,15 @@ function RoomView({ roomName }: { roomName: string }) {
         show('Draw something first.');
         return;
       }
-      const reply = await requestGenerate(forRoom.name, sketch, { fresh });
+      // The bot check (lib/botCheck.ts): null when it is off on the server.
+      let turnstile: string | null;
+      try {
+        turnstile = await getBotToken('generate');
+      } catch {
+        show('Could not confirm you are human. Try again.');
+        return;
+      }
+      const reply = await requestGenerate(forRoom.name, sketch, { fresh, ...(turnstile ? { turnstile } : {}) });
       if (reply.ok) {
         setMine({ room: forRoom, id: reply.jobId, stopCode: reply.stopCode });
         // Whoever clicked Generate watches it happen; everyone else gets the Result button's dot.

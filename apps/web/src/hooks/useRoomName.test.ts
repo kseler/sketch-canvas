@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getBotToken } from '../lib/botCheck';
+import { roomPassFor } from '../lib/roomPass';
 import { isValidRoomId } from '../lib/roomId';
 import { goToNewRoom, useRoomName } from './useRoomName';
+
+vi.mock('../lib/botCheck', () => ({ getBotToken: vi.fn() }));
 
 beforeEach(() => {
   history.replaceState(null, '', '#');
@@ -102,28 +106,74 @@ describe('useRoomName', () => {
 });
 
 describe('goToNewRoom', () => {
-  it('sets a new valid room id as the hash', () => {
-    goToNewRoom();
-    const room = location.hash.slice(1);
-    expect(isValidRoomId(room)).toBe(true);
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    sessionStorage.clear();
   });
 
-  it('gives a different room each time', () => {
-    goToNewRoom();
-    const first = location.hash;
-    goToNewRoom();
-    expect(location.hash).not.toBe(first);
-  });
-
-  it('moves a mounted hook to the new room', async () => {
-    history.replaceState(null, '', '#old-room');
-    const { result } = renderHook(() => useRoomName());
-    const changed = hashChanged();
-    act(() => goToNewRoom());
-    await act(async () => {
-      await changed;
+  describe('with bot checks off', () => {
+    beforeEach(() => {
+      vi.mocked(getBotToken).mockResolvedValue(null);
     });
-    expect(result.current).not.toBe('old-room');
-    expect(result.current).toBe(location.hash.slice(1));
+
+    it('sets a new valid room id as the hash', async () => {
+      expect(await goToNewRoom()).toBe(true);
+      expect(isValidRoomId(location.hash.slice(1))).toBe(true);
+    });
+
+    it('gives a different room each time', async () => {
+      await goToNewRoom();
+      const first = location.hash;
+      await goToNewRoom();
+      expect(location.hash).not.toBe(first);
+    });
+
+    it('moves a mounted hook to the new room', async () => {
+      history.replaceState(null, '', '#old-room');
+      const { result } = renderHook(() => useRoomName());
+      const changed = hashChanged();
+      await act(async () => {
+        await goToNewRoom();
+        await changed;
+      });
+      expect(result.current).not.toBe('old-room');
+      expect(result.current).toBe(location.hash.slice(1));
+    });
+  });
+
+  describe('with bot checks on', () => {
+    const answer = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status }));
+
+    beforeEach(() => {
+      vi.mocked(getBotToken).mockResolvedValue('token-1');
+    });
+
+    it("sends the token, opens the server's room and keeps its pass for this tab", async () => {
+      const fetchMock = answer(200, { roomId: 'abc123defg', pass: '123.sig' });
+      vi.stubGlobal('fetch', fetchMock);
+      expect(await goToNewRoom()).toBe(true);
+      expect(getBotToken).toHaveBeenCalledWith('room');
+      expect(fetchMock).toHaveBeenCalledWith('/api/rooms', expect.objectContaining({ method: 'POST', body: JSON.stringify({ turnstile: 'token-1' }) }));
+      expect(location.hash).toBe('#abc123defg');
+      expect(roomPassFor('abc123defg')).toBe('123.sig');
+    });
+
+    it.each([
+      ['the server refuses the token', answer(403, { error: 'no' })],
+      ['the reply has no usable room id', answer(200, { roomId: '../x', pass: 'p' })],
+      ['the reply has no pass', answer(200, { roomId: 'abc123defg' })],
+    ])('stays put and reports failure when %s', async (_label, fetchMock) => {
+      vi.stubGlobal('fetch', fetchMock);
+      history.replaceState(null, '', '#stay-here');
+      expect(await goToNewRoom()).toBe(false);
+      expect(location.hash).toBe('#stay-here');
+    });
+
+    it('reports failure when the check itself fails', async () => {
+      vi.mocked(getBotToken).mockRejectedValue(new Error('failed'));
+      history.replaceState(null, '', '#stay-here');
+      expect(await goToNewRoom()).toBe(false);
+      expect(location.hash).toBe('#stay-here');
+    });
   });
 });

@@ -1,5 +1,7 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
+import { z } from 'zod';
+import { MAX_TOKEN_LENGTH, type BotCheck } from './botCheck';
 import { DEFAULT_ALLOWED_ORIGINS } from './config';
 import type { DescribeSketch } from './describeSketch';
 import type { ImageStore } from './imageStore';
@@ -36,7 +38,12 @@ export type AppOptions = {
   roomSpend?: RoomSpend;
   // The request's client address, for the per-address Generate limit (clientIp.ts).
   clientIp?: (c: Context) => string;
+  // Turnstile bot checks (botCheck.ts) and the public site key the page needs for them. Without it,
+  // no checks: new rooms and Generate work as before.
+  botCheck?: { siteKey: string; check: BotCheck };
 };
+
+const NewRoomRequest = z.object({ turnstile: z.string().min(1).max(MAX_TOKEN_LENGTH) });
 
 // CORS alone does not stop a request: it only stops the browser from reading the answer, and it
 // asks first (a preflight) only for "non-simple" requests. A page on another site can still send
@@ -80,6 +87,7 @@ export function createApp({
   traceJob,
   roomSpend,
   clientIp,
+  botCheck,
 }: AppOptions): Hono {
   const app = new Hono();
   // Lets the listed origins read our answers. Other sites can't read them, and can't send JSON
@@ -89,8 +97,20 @@ export function createApp({
   // Covers /api/* only: every route that changes something must live under /api.
   app.use('/api/*', postGuard(allowedOrigins));
   app.get('/api/health', (c) => c.json({ ok: true }));
+  // What the page needs to know before it runs a bot check. The site key is public by design.
+  app.get('/api/config', (c) => c.json({ turnstileSiteKey: botCheck?.siteKey ?? null }));
+  // A new room, after a passed bot check: its id and the pass that lets the room server create it.
+  app.post('/api/rooms', async (c) => {
+    if (!botCheck) return c.json({ error: 'Not found.' }, 404);
+    const parsed = NewRoomRequest.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'Bad request.' }, 400);
+    if (!(await botCheck.check.verify(parsed.data.turnstile, 'room', clientIp?.(c)))) {
+      return c.json({ error: 'Could not confirm you are human. Try again.' }, 403);
+    }
+    return c.json(botCheck.check.newRoom());
+  });
   const limits = jobLimits ? { limits: jobLimits } : {};
-  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, latestPictureId, cache, isRoomOpen, traceJob, roomSpend, clientIp, ...limits }));
+  app.route('/api/generate', createGenerateRoute({ locks, jobs, describeSketch, makePicture, latestPictureId, cache, isRoomOpen, traceJob, roomSpend, clientIp, botCheck: botCheck?.check, ...limits }));
   // A stored picture. Only names our store writes can match (UUID + .png), so no other file can be
   // read. nosniff: browsers must treat it as the PNG we say it is, never guess another type.
   app.get('/api/images/:file', async (c) => {

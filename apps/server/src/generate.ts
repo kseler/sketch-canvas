@@ -10,6 +10,7 @@ import { ContentFlaggedError, ModerationUnavailableError } from './moderation';
 import { PictureStorageError, type MakePicture } from './picture';
 import { decodeBase64, readPngInfo } from './png';
 import { resultKey, type CachedResult, type ResultCache } from './resultCache';
+import { MAX_TOKEN_LENGTH, type BotCheck } from './botCheck';
 import { ROOM_ID } from './roomId';
 import { emptyJobCost, measureJobCost, type JobCost } from './jobCost';
 import type { JobMeter, JobOutcome, RoomJobs } from './roomJobs';
@@ -31,6 +32,8 @@ const GenerateRequest = z.object({
   // Regenerate: the player wants a new picture, so the result cache is not read (the new picture
   // still replaces the cached one).
   fresh: z.boolean().optional(),
+  // The Turnstile token, when bot checks are on (botCheck.ts).
+  turnstile: z.string().max(MAX_TOKEN_LENGTH).optional(),
 });
 
 // The stop code: 16 random bytes as base64url. Given only to whoever started the job (the 202
@@ -184,6 +187,7 @@ export function createGenerateRoute({
   roomSpend,
   clientIp,
   ipLimit = IP_LIMIT,
+  botCheck,
 }: {
   locks: RoomLocks;
   jobs: RoomJobs;
@@ -208,6 +212,8 @@ export function createGenerateRoute({
   // The request's client address (clientIp.ts). Without it there is no per-address limit.
   clientIp?: (c: Context) => string;
   ipLimit?: { max: number; windowMs: number };
+  // Turnstile (botCheck.ts): every Generate must carry a token it accepts. Without it, no check.
+  botCheck?: BotCheck;
 }) {
   let running = 0;
   // Running jobs by stop code. A job is in here from its start until it ends, however it ends.
@@ -358,6 +364,11 @@ export function createGenerateRoute({
       }
 
       const { roomId } = parsed.data;
+      // The bot check comes first: it waits for Cloudflare, and every limit below must be checked
+      // (and counted) with no wait in between, or parallel requests could all slip past them.
+      if (botCheck && !(await botCheck.verify(parsed.data.turnstile ?? '', 'generate', clientIp?.(c)))) {
+        return c.json({ error: 'Could not confirm you are human. Try again.' }, 403);
+      }
       if (running >= limits.maxRunningJobs) return c.json({ error: 'The server is busy. Try again in a minute.' }, 503);
       // Generate is for a room someone is drawing in. A made-up room id would otherwise buy
       // pictures nobody sees (and dodge the per-room cap by inventing rooms).

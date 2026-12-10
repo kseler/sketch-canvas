@@ -52,16 +52,21 @@ function stoppedResult(timeout: AbortSignal, signal?: AbortSignal): GenerateResu
 }
 
 // `fresh` (Regenerate): the server makes a new picture even if it has one for this exact sketch.
+// `turnstile`: the bot-check token, when the server asks for one (lib/botCheck.ts).
 // `signal` lets a caller cancel the request (later: a newer job replacing an older one); the
 // timeout applies either way.
-export async function requestGenerate(roomId: string, png: Blob, options: { fresh?: boolean; signal?: AbortSignal } = {}): Promise<GenerateResult> {
-  const { fresh = false, signal } = options;
+export async function requestGenerate(
+  roomId: string,
+  png: Blob,
+  options: { fresh?: boolean; turnstile?: string; signal?: AbortSignal } = {},
+): Promise<GenerateResult> {
+  const { fresh = false, turnstile, signal } = options;
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   try {
     const res = await fetch('/api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roomId, image: await blobToBase64(png), fresh }),
+      body: JSON.stringify({ roomId, image: await blobToBase64(png), fresh, ...(turnstile ? { turnstile } : {}) }),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     // A body that isn't JSON (a proxy's HTML error page, an empty reply) becomes null, so the

@@ -1,6 +1,6 @@
 import { Download } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { goToNewRoom } from '../hooks/useRoomName';
+import { useNewRoom } from '../hooks/useNewRoom';
 import { latestImage, pictureFileName, type ImageRecord } from '../lib/images';
 import type { Room } from '../sync/room';
 import { Button } from './ui/Button';
@@ -14,6 +14,7 @@ import styles from './RoomClosedNotice.module.css';
 export function RoomClosedNotice({ room }: { room: Room }) {
   const closed = useSyncExternalStore(room.subscribeClosed, room.closed);
   const [gone, setGone] = useState(false);
+  const newRoom = useNewRoom();
   const card = useRef<HTMLDivElement>(null);
 
   // Keyboard focus into the notice: whatever had it (a toolbar button, the result panel, the menu)
@@ -42,10 +43,11 @@ export function RoomClosedNotice({ room }: { room: Room }) {
         )}
         {gone && <p className={styles.message}>That picture is no longer available.</p>}
         {closed.newRoomHelps && (
-          <Button variant="primary" onClick={goToNewRoom}>
-            Start a new room
+          <Button variant="primary" onClick={newRoom.start} disabled={newRoom.starting}>
+            {newRoom.starting ? 'Starting...' : 'Start a new room'}
           </Button>
         )}
+        {newRoom.failed && <p className={styles.message}>Could not start a room. Try again.</p>}
       </div>
     </div>
   );

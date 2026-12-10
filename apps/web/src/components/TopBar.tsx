@@ -1,7 +1,7 @@
 import { Image as ImageIcon, Link2, LoaderCircle, Plus, Sparkles, Spline } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type * as Y from 'yjs';
-import { goToNewRoom } from '../hooks/useRoomName';
+import { useNewRoom } from '../hooks/useNewRoom';
 import { useRoomTitle } from '../hooks/useRoomTitle';
 import { initials } from '../lib/identity';
 import type { Person } from '../lib/people';
@@ -41,6 +41,8 @@ type Props = {
 export function TopBar({ roomName, roomMeta, people, onRename, onGenerate, canGenerate, result, closed }: Props) {
   const me = people.find((p) => p.isMe);
   const roomTitle = useRoomTitle(roomMeta, roomName);
+  const newRoom = useNewRoom();
+  const createLabel = newRoom.failed ? 'Could not create a room. Try again' : 'Create room';
   return (
     <header className={styles.bar}>
       <div className={styles.group}>
@@ -60,8 +62,8 @@ export function TopBar({ roomName, roomMeta, people, onRename, onGenerate, canGe
             {people.length} online
           </span>
         </div>
-        <Button onClick={goToNewRoom} aria-label="Create room" title="Create room" className={styles.compact}>
-          <Plus size={18} /> <span className={styles.wideOnly}>Create room</span>
+        <Button onClick={newRoom.start} disabled={newRoom.starting} aria-label={createLabel} title={createLabel} className={styles.compact}>
+          <Plus size={18} /> <span className={styles.wideOnly}>{newRoom.failed ? 'Try again' : 'Create room'}</span>
         </Button>
         <CopyLinkButton disabled={closed} />
       </div>
