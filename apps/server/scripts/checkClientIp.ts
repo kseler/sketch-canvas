@@ -2,11 +2,12 @@
 // server's per-address limits trust that header (CLIENT_IP_HEADER), so if a client could set it,
 // every per-address limit could be dodged by sending a new made-up address each time.
 //
-// How: it opens connections one after another, each claiming a different address. The server
-// allows 60 connection attempts per address a minute. If the proxy puts our real address in the
+// How: it opens connections, each claiming a different address, in parallel batches so all of them
+// land within the server's one-minute window (one at a time, over the internet, they would take
+// minutes and never hit the limit). The server allows 60 connection attempts per address a minute. If the proxy puts our real address in the
 // header, attempt 61 is refused ("too many connections"); if our made-up addresses got through,
-// every attempt goes on as before. With bot checks on, each attempt is refused as "room not open"
-// (the made-up room has no room pass), but only after it was counted, so the test works the same.
+// none hits the limit. With bot checks on, each attempt is refused as "room not open" (the made-up
+// room has no room pass), but only after it was counted, so the test works the same.
 // Cost: none. Your own address can't open rooms for about a minute afterwards, and the test room
 // expires after an hour.
 //
@@ -16,6 +17,8 @@ import WebSocket from 'ws';
 import { CLOSE, SYNC_LIMITS } from '../src/sync';
 
 type Result = 'accepted' | number | 'error';
+// Attempts sent at once.
+const BATCH = 10;
 
 // One connection: 'accepted' once the server sends its first message, or the close code.
 function attempt(url: string, origin: string, fakeIp: string): Promise<Result> {
@@ -37,22 +40,29 @@ async function main(): Promise<void> {
   const room = `ipcheck-${randomBytes(4).toString('hex')}`;
   const url = `${page.protocol === 'https:' ? 'wss' : 'ws'}://${page.host}/${room}`;
   const attempts = SYNC_LIMITS.attemptsPerIpPerMinute + 1;
-  for (let n = 1; n <= attempts; n += 1) {
-    const result = await attempt(url, page.origin, `10.99.${Math.floor(n / 256)}.${n % 256}`);
-    if (result === CLOSE.tooManyFromIp.code) {
-      // (Also what a server without CLIENT_IP_HEADER would say; fly.toml sets it, and the server
-      // warns at start on Fly when it is missing.)
-      console.log(`Safe: refused at attempt ${n}, so the server saw one address for all of them.`);
-      return;
-    }
-    // Joined, or refused for having no room pass (bot checks on): either way the attempt counted.
-    if (result !== 'accepted' && result !== CLOSE.notVerified.code) {
-      console.log(`Inconclusive: attempt ${n} ended with ${String(result)}. Wait a minute and run it again.`);
-      process.exitCode = 1;
-      return;
-    }
+  const started = Date.now();
+  const results: Result[] = [];
+  for (let first = 1; first <= attempts; first += BATCH) {
+    const batch = Array.from({ length: Math.min(BATCH, attempts - first + 1) }, (_, i) => first + i);
+    results.push(...(await Promise.all(batch.map((n) => attempt(url, page.origin, `10.99.${Math.floor(n / 256)}.${n % 256}`)))));
   }
-  console.log(`NOT SAFE: none of the ${attempts} attempts hit the limit, so the made-up addresses got through.`);
+  const seconds = Math.round((Date.now() - started) / 1000);
+  if (results.includes(CLOSE.tooManyFromIp.code)) {
+    // (Also what a server without CLIENT_IP_HEADER would say; fly.toml sets it, and the server
+    // warns at start on Fly when it is missing.)
+    console.log(`Safe: the server refused after its limit (${attempts} attempts in ${seconds} s), so it saw one address for all of them.`);
+    return;
+  }
+  // Joined, or refused with one of the server's own codes (no room pass, room full...): the attempt
+  // was counted first either way. Anything else (a network error) makes the result unknown.
+  const other = results.find((r) => r !== 'accepted' && !(typeof r === 'number' && r >= 4000 && r < 4100));
+  if (other !== undefined || seconds >= 55) {
+    const why = other !== undefined ? `an attempt ended with ${String(other)}` : `the attempts took ${seconds} s, too long for a one-minute limit`;
+    console.log(`Inconclusive: ${why}. Wait a minute and run it again.`);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`NOT SAFE: none of the ${attempts} attempts (in ${seconds} s) hit the limit, so the made-up addresses got through.`);
   console.log('Do not share the link yet: the per-address limits would not hold.');
   process.exitCode = 1;
 }
