@@ -145,6 +145,11 @@
     }
   }
 
+  &:disabled {
+    opacity: 0.75;
+    cursor: progress;
+  }
+
   &:focus-visible {
     outline: 3px solid var(--landing-muted);
     outline-offset: 3px;

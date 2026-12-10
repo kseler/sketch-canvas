@@ -1,6 +1,6 @@
 import { ArrowRight, ArrowUpRight, Pencil, Sparkles, Spline, Users } from 'lucide-react';
 import type { CSSProperties } from 'react';
-import { goToNewRoom } from '../hooks/useRoomName';
+import { useNewRoom } from '../hooks/useNewRoom';
 import { BrushStrokes } from './BrushStrokes';
 import styles from './Landing.module.css';
 
@@ -17,6 +17,7 @@ const REPO = 'https://github.com/kseler/sketch-canvas';
 // What the bare address shows (no room in the URL): what the app does, a few real examples, and the
 // one button that makes a room. Invite links (#room) skip it and open their room.
 export function Landing() {
+  const newRoom = useNewRoom();
   return (
     <div className={styles.page}>
       <BrushStrokes />
@@ -39,12 +40,14 @@ export function Landing() {
           <p className={styles.lead}>
             Draw anything. Create together. Turn even the simplest sketches into something extraordinary with AI.
           </p>
-          <button type="button" className={styles.start} onClick={goToNewRoom}>
+          <button type="button" className={styles.start} onClick={newRoom.start} disabled={newRoom.starting}>
             <Pencil size={18} aria-hidden="true" />
-            Start drawing
+            {newRoom.starting ? 'Starting...' : 'Start drawing'}
             <ArrowRight size={18} aria-hidden="true" />
           </button>
-          <p className={styles.note}>This opens a new room. Share its link to draw together.</p>
+          <p className={styles.note} role="status">
+            {newRoom.failed ? 'Could not start a room. Try again.' : 'This opens a new room. Share its link to draw together.'}
+          </p>
         </section>
 
         <section className={styles.gallery} aria-label="Examples">

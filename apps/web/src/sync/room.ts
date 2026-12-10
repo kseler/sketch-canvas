@@ -4,6 +4,7 @@ import { JOB_MAP } from '../lib/jobs';
 import { ROOM_META_MAP } from '../lib/roomTitle';
 import { createStrokeUndo } from '../lib/undo';
 import type { Stroke } from '../types';
+import { roomPassFor } from '../lib/roomPass';
 import { closeReason, type RoomClosed } from './closeReason';
 
 // Awareness: short-lived per-person state (name, cursor, stroke in progress). Unlike the document,
@@ -35,7 +36,9 @@ const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:1234';
 // Join (or create) a room. Everyone in the same room shares one Yjs document.
 export function joinRoom(name: string): Room {
   const doc = new Y.Doc();
-  const provider = new WebsocketProvider(WS_URL, name, doc);
+  // The room pass, if this tab started the room with bot checks on: lets the server create it.
+  const pass = roomPassFor(name);
+  const provider = new WebsocketProvider(WS_URL, name, doc, pass ? { params: { pass } } : {});
   const strokes = doc.getArray<Stroke>('strokes');
   const images = doc.getArray<unknown>('images');
   const job = doc.getMap<unknown>(JOB_MAP);
