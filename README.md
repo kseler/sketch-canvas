@@ -7,6 +7,8 @@ becomes the prompt for an image model. Everyone in the room sees the picture.
 Built as an AI engineering project: structured outputs, context engineering, cost control, evals
 and guardrails.
 
+Live: <!-- LIVE_LINK: add https://<name>.fly.dev after the first deploy --> coming soon
+
 <!-- Screenshot 1: the app with a blank canvas (top bar, toolbar, empty paper). Save as
      docs/screenshots/canvas.png. -->
 ![Sketch Canvas with a blank canvas](docs/screenshots/canvas.png)
@@ -26,8 +28,10 @@ cp .env.example .env
 pnpm dev
 ```
 
-- Web: http://localhost:5173 (the URL gets a room hash; open it in two browsers to draw together)
+- Web: http://localhost:5173 (the landing page; Start drawing opens a new room, and its link opens
+  the same room in another browser)
 - Server: http://localhost:1234 (Yjs sync over WebSocket, plus `/api/*`)
+- Metrics: http://127.0.0.1:9091/metrics (see Telemetry below)
 
 The canvas works without any keys. For Generate, fill in `.env` at the repo root:
 
@@ -38,16 +42,27 @@ The canvas works without any keys. For Generate, fill in `.env` at the repo root
 | `DAILY_BUDGET_USD` | Spending cap for the whole server per UTC day (default $2). |
 | `ROOM_BUDGET_USD` | Spending cap for one room per UTC day (default $0.50). |
 | `ALLOWED_ORIGINS` | Pages allowed to call the API, comma-separated (default `http://localhost:5173`). |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile bot checks for new rooms and Generate. Both or neither; off without them. |
+| `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_ENDPOINT`, ... | LangSmith tracing of each Generate job (off by default; details in `.env.example`). |
+| `METRICS_PORT` | Port of the `/metrics` page (default 9091, `0` turns it off). |
+| `CLIENT_IP_HEADER` | Behind a proxy (Fly.io: `fly-client-ip`), the header that holds the client's address. Leave empty otherwise. |
 
 Keys stay on the server and are never sent to the browser. Clicking Generate with real keys spends
 real money (about $0.018 per picture at the dev tier).
 
 ## What works now
 
-- **Drawing:** pen and eraser, seven colors, three line sizes, clear, fullscreen. Select, text,
-  shapes, more colors, undo and redo are in the toolbar but not built yet (shown disabled).
-- **Multiplayer:** shared rooms by link, live strokes while they are drawn, cursors and names,
-  people counted once even with several tabs open.
+- **Landing page:** opening the address shows a few sketches next to the pictures made from them;
+  a room is only created when someone clicks Start drawing.
+- **Drawing:** pen and eraser, seven colors plus a picker for any color, five line sizes, undo and
+  redo (Ctrl+Z, Ctrl+Shift+Z; each person undoes only their own strokes), clear, fullscreen. Text
+  and shapes are in the toolbar but not built yet (shown disabled).
+- **Multiplayer:** shared rooms by link (up to 5 people), live strokes while they are drawn,
+  cursors and names, people counted once even with several tabs open. Each room gets a name, which
+  anyone in it can change from the ⋯ menu.
+- **Rooms close:** after an hour without drawing, or a day after they opened. Everyone in the room
+  is told which, the room's pictures are deleted from the server, and the last picture can still be
+  downloaded from the notice.
 - **Generate:** exports the sketch as PNG (a blank or fully erased sketch is never sent) and sends
   it to the server, which answers at once and runs the rest as a job everyone in the room sees:
   1. checks the PNG and the request (size, origin, one generation per room at a time, at most 8
@@ -64,7 +79,8 @@ real money (about $0.018 per picture at the dev tier).
   across server restarts.
 - **Result panel:** the person who clicked Generate sees it open next to the canvas with a loading
   animation, then the picture (Regenerate, Download). Everyone else gets a dot on the top bar's
-  Result button. While the panel is open, the canvas slides aside and can't be drawn on.
+  Result button. While the panel is open the canvas can't be drawn on, and on narrower screens it
+  slides aside.
 - **Stop:** while a picture is being made, the person who clicked Generate can stop it. The server
   cuts off the AI call in progress, frees the room at once and drops a picture that arrives anyway.
   It saves money only before the picture call starts (the first few seconds); a picture call
@@ -80,6 +96,18 @@ real money (about $0.018 per picture at the dev tier).
   `apps/server/src/cost.ts`) that reserves the estimated cost against the daily caps before the
   call and logs the real cost to `apps/server/data/cost-log.jsonl` (`DATA_DIR` when deployed)
   after it. Today's total is rebuilt from that log on startup, so a restart doesn't reset the caps.
+- **Abuse limits:** the server limits connections, new rooms, messages and room size per address
+  and per room, and Generate to 20 pictures an hour per address, on top of the money caps.
+- **Bot checks:** with Turnstile keys set, starting a room and each Generate first pass a
+  Cloudflare Turnstile check, usually invisible. A new room is created by the server, which hands
+  the tab a signed pass for it; links to rooms that already exist keep working without one.
+- **Tracing:** with LangSmith on, each Generate job is one trace, with a run for the content
+  check, the brief and the picture, each paid call's cost, and how the job ended (done, stopped, or
+  the reason it failed). Sketches and pictures are left out unless asked for.
+- **Telemetry:** a `/metrics` page (Prometheus text, on its own port) counts rooms, connections,
+  refusals by reason, jobs by outcome, new pictures, today's spending, and problems the browser
+  reports (server unreachable, bot check blocked, page errors). Failures also go to the server log,
+  at most 20 lines a minute per kind.
 
 ## Layout
 
@@ -91,6 +119,13 @@ CLAUDE.md     project rules that Claude Code follows
 ```
 
 Generated pictures are stored in `apps/server/data/images` (gitignored; `DATA_DIR/images` when deployed).
+
+## Deployment
+
+It runs on Fly.io as one always-on machine that serves the page, the API and the rooms from one
+address (`Dockerfile`, `fly.toml`). One machine on purpose: rooms, the result cache and today's
+budget live in that server's memory. The cost log and the pictures live on a Fly volume, keys are
+Fly secrets, and Fly charts the `/metrics` page without making it public.
 
 ## Checks
 
@@ -138,4 +173,4 @@ next thing to fix. Details, numbers and how to run it: [apps/server/evals/README
 
 - Fix the eval judge's rubric ("is it a finished picture?") and rerun.
 - Draft-then-final generation.
-- Later: undo and redo, text, shapes and a select tool.
+- Later: text, shapes and a select tool.
