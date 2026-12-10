@@ -5,6 +5,7 @@ import { serve } from '@hono/node-server';
 import type { WebSocket } from 'ws';
 import { docs, getYDoc } from 'y-websocket/bin/utils';
 import { createApp } from './app';
+import { createBotCheck, hostnamesOf, readBotCheckConfig } from './botCheck';
 import { clientIpOf, readClientIpHeader } from './clientIp';
 import { readAllowedOrigins, readBudgetLimits } from './config';
 import { createCostTracker } from './cost';
@@ -127,6 +128,11 @@ const ipHeader = readClientIpHeader(process.env);
 // address's limits (10 connections, 20 pictures an hour).
 if (process.env.FLY_APP_NAME && !ipHeader) console.warn('CLIENT_IP_HEADER is not set on Fly: set it to fly-client-ip.');
 const allowedOrigins = readAllowedOrigins(process.env);
+// Turnstile bot checks for new rooms and Generate (botCheck.ts): on when both keys are set.
+const botConfig = readBotCheckConfig(process.env);
+const botCheck = botConfig ? { siteKey: botConfig.siteKey, check: createBotCheck({ secret: botConfig.secret, hostnames: hostnamesOf(allowedOrigins) }) } : undefined;
+console.log(`bot checks: ${botCheck ? `Turnstile on, for ${hostnamesOf(allowedOrigins).join(', ')}` : 'off'}`);
+if (process.env.FLY_APP_NAME && !botCheck) console.warn('TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY are not set on Fly: no bot checks.');
 // The result cache (resultCache.ts), made here so an expired room's entries can be dropped.
 const cache: ResultCache = new Map();
 // Rooms idle for an hour are closed and deleted (roomExpiry.ts).
@@ -149,6 +155,7 @@ const app = createApp({
   isRoomOpen,
   traceJob: tracing.job,
   roomSpend: (roomId) => ({ spentUsd: costs.spentUsd(roomId), budgetUsd: limits.roomDailyUsd }),
+  botCheck,
   // @hono/node-server puts Node's request in c.env.incoming.
   clientIp: (c) =>
     clientIpOf(ipHeader, Object.fromEntries(c.req.raw.headers), (c.env as { incoming?: IncomingMessage } | undefined)?.incoming?.socket.remoteAddress),

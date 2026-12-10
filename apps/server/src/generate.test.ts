@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, type AppOptions } from './app';
+import type { BotCheck } from './botCheck';
 import { createRoomLocks, type RoomLocks } from './roomLocks';
 import { DEFAULT_JOB_LIMITS, IP_LIMIT, MAX_SKETCH_BYTES, MAX_SKETCH_SIDE, type TraceJob } from './generate';
 import type { BriefOutcome, DescribeSketch } from './describeSketch';
@@ -1283,5 +1284,50 @@ describe('per-address limit', () => {
     const j = fakeJobs();
     const a = createApp({ describeSketch: fakeDescribe, jobs: j.jobs, jobLimits: { ...DEFAULT_JOB_LIMITS, roomCooldownMs: 0 } });
     for (let i = 0; i < 25; i += 1) expect((await ask(a, `room-${i}`)).status).toBe(202);
+  });
+});
+
+describe('bot checks (Turnstile)', () => {
+  // A stand-in for botCheck.ts: accepts the token 'good' for the action it was made for.
+  function fakeBotCheck(): BotCheck & { verify: ReturnType<typeof vi.fn> } {
+    return {
+      verify: vi.fn(async (token: string, action: string) => token === `good-${action}`),
+      newRoom: () => ({ roomId: 'abc123defg', pass: '123.sig' }),
+      roomPassValid: () => true,
+    };
+  }
+  const checked = (check = fakeBotCheck()) => ({ check, app: testApp({ describeSketch: fakeDescribe, botCheck: { siteKey: 'site-key', check } }) });
+  const postTo = (a: ReturnType<typeof testApp>, path: string, body: unknown) =>
+    a.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
+  it('GET /api/config gives the page the public site key, or null when the checks are off', async () => {
+    expect(await (await checked().app.request('/api/config')).json()).toEqual({ turnstileSiteKey: 'site-key' });
+    expect(await (await app.request('/api/config')).json()).toEqual({ turnstileSiteKey: null });
+  });
+
+  it('POST /api/rooms gives a room and its pass for a passed check, and nothing otherwise', async () => {
+    const { app: a, check } = checked();
+    const ok = await postTo(a, '/api/rooms', { turnstile: 'good-room' });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ roomId: 'abc123defg', pass: '123.sig' });
+    expect(check.verify).toHaveBeenCalledWith('good-room', 'room', undefined);
+    expect((await postTo(a, '/api/rooms', { turnstile: 'good-generate' })).status).toBe(403); // a Generate token can't open a room
+    expect((await postTo(a, '/api/rooms', {})).status).toBe(400);
+    expect((await postTo(app, '/api/rooms', { turnstile: 'good-room' })).status).toBe(404); // checks off: no such route
+  });
+
+  it('refuses a Generate without a token the check accepts, before anything is started', async () => {
+    const { app: a, check } = checked();
+    const missing = await postTo(a, '/api/generate', validBody);
+    expect(missing.status).toBe(403);
+    expect(await missing.json()).toEqual({ error: 'Could not confirm you are human. Try again.' });
+    expect((await postTo(a, '/api/generate', { ...validBody, turnstile: 'good-room' })).status).toBe(403);
+    expect(check.verify).toHaveBeenCalledWith('', 'generate', undefined);
+    const accepted = await postTo(a, '/api/generate', { ...validBody, turnstile: 'good-generate' });
+    expect(accepted.status).toBe(202);
+  });
+
+  it('asks for no token when the checks are off', async () => {
+    expect((await postTo(testApp({ describeSketch: fakeDescribe }), '/api/generate', validBody)).status).toBe(202);
   });
 });
