@@ -161,4 +161,49 @@ describe('getBotToken problem reports', () => {
     expect(reportProblem.mock.calls).toEqual([['turnstile-failed']]);
     expect(remove).toHaveBeenCalledWith('w');
   });
+
+  it('rejects at once when turnstile.render throws, reports once, and a later timer adds no second report', async () => {
+    vi.stubGlobal('fetch', config('site-key'));
+    const remove = vi.fn();
+    vi.spyOn(document.head, 'append').mockImplementation((el) => {
+      window.turnstile = {
+        render: () => {
+          throw new Error('bad key');
+        },
+        remove,
+      };
+      queueMicrotask(() => (el as HTMLScriptElement).onload?.(new Event('load')));
+    });
+    const { getBotToken } = await load();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // No timers advanced yet: the rejection must not wait for the 60 s timeout.
+    await expect(getBotToken('room')).rejects.toThrow('Bot check failed');
+    expect(reportProblem.mock.calls).toEqual([['turnstile-failed']]);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect(reportProblem.mock.calls).toEqual([['turnstile-failed']]);
+    expect(remove).not.toHaveBeenCalled(); // no widget was created
+    expect(document.body.children).toHaveLength(0);
+  });
+
+  it('removes a script element that failed to load from <head>, and adds a new one on retry', async () => {
+    vi.stubGlobal('fetch', config('site-key'));
+    const scripts = () => document.head.querySelectorAll('script');
+    const before = scripts().length;
+    const { getBotToken } = await load();
+    const first = getBotToken('room');
+    await vi.waitFor(() => expect(scripts().length).toBe(before + 1));
+    const el = scripts()[before]!;
+    el.onerror?.(new Event('error'));
+    await expect(first).rejects.toThrow('Turnstile did not load');
+    expect(scripts().length).toBe(before);
+    expect(document.head.contains(el)).toBe(false);
+
+    const second = getBotToken('room');
+    await vi.waitFor(() => expect(scripts().length).toBe(before + 1));
+    const retry = scripts()[before]!;
+    expect(retry).not.toBe(el);
+    retry.onerror?.(new Event('error'));
+    await expect(second).rejects.toThrow();
+    expect(scripts().length).toBe(before);
+  });
 });

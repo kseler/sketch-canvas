@@ -47,6 +47,7 @@ function loadTurnstile(): Promise<Turnstile> {
     // Blocked (an ad blocker, a strict network) or broken: reported, so it shows on the server.
     const failed = () => {
       script = null; // try again next time
+      el.remove(); // a retry adds a fresh one
       reportProblem('turnstile-blocked');
       reject(new Error('Turnstile did not load'));
     };
@@ -80,14 +81,20 @@ export async function getBotToken(action: BotAction): Promise<string | null> {
         clearTimeout(timer);
         fn();
       };
-      widget = turnstile.render(box, {
-        sitekey: key,
-        action,
-        appearance: 'interaction-only',
-        callback: (token: string) => done(() => resolve(token)),
-        'error-callback': () => done(() => fail('Bot check failed')),
-        'expired-callback': () => done(() => fail('Bot check expired')),
-      });
+      try {
+        widget = turnstile.render(box, {
+          sitekey: key,
+          action,
+          appearance: 'interaction-only',
+          callback: (token: string) => done(() => resolve(token)),
+          'error-callback': () => done(() => fail('Bot check failed')),
+          'expired-callback': () => done(() => fail('Bot check expired')),
+        });
+      } catch {
+        // Turnstile refused to start (a bad key, a half-loaded script): fail now, and stop the
+        // timer so it can't send a second, false report a minute later.
+        done(() => fail('Bot check failed'));
+      }
     });
   } finally {
     if (widget !== null) turnstile.remove(widget);

@@ -17,8 +17,10 @@ export function placeMenu(button: Pick<DOMRect, 'left' | 'right' | 'bottom'>, wi
   return { top: button.bottom + GAP, left, width };
 }
 
-// A "⋯" button that opens a small panel below it. Closes on a click outside, Escape, or a resize
-// (rather than staying where the button used to be). `disabled` also hides a panel that was open.
+// A "⋯" button that opens a small panel below it. Closes on a click outside or Escape (focus goes
+// back to the button). When the window gets wider or narrower the panel moves with the button. Only
+// the width counts: a phone's keyboard opening for the name field changes the height, and closing
+// then would lose what was typed. `disabled` also hides a panel that was open.
 export function Menu({ label, children, disabled = false }: { label: string; children: ReactNode; disabled?: boolean }) {
   const [place, setPlace] = useState<Place | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -35,15 +37,25 @@ export function Menu({ label, children, disabled = false }: { label: string; chi
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.preventDefault();
+      // The focused field inside is about to go: keep the keyboard user's place on the button.
+      if (root.current?.contains(document.activeElement)) button.current?.focus();
       close();
+    };
+    let width = window.innerWidth;
+    const onResize = () => {
+      if (window.innerWidth === width) return;
+      width = window.innerWidth;
+      const rect = button.current?.getBoundingClientRect();
+      // A button hidden at the new width has no place to hang the panel from: close it.
+      setPlace(rect && rect.width > 0 ? placeMenu(rect, width) : null);
     };
     document.addEventListener('pointerdown', onPointer);
     document.addEventListener('keydown', onKey, true);
-    window.addEventListener('resize', close);
+    window.addEventListener('resize', onResize);
     return () => {
       document.removeEventListener('pointerdown', onPointer);
       document.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('resize', close);
+      window.removeEventListener('resize', onResize);
     };
   }, [open]);
 
