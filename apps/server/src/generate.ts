@@ -353,7 +353,11 @@ export function createGenerateRoute({
 
   async function makeOutcome(describe: DescribeSketch, { roomId, image, key }: JobInput, signal: AbortSignal): Promise<JobOutcome> {
     const outcome = await describe({ roomId, image, signal });
-    if (!outcome.ok) return { ...OUTCOME_FAILURES[outcome.reason] };
+    if (!outcome.ok) {
+      // Which check failed, in our own words (describeSketch.ts), so `fly logs` says why.
+      console.warn(`generate: no brief (${outcome.reason}, ${outcome.detail}) room=${roomId}`);
+      return { ...OUTCOME_FAILURES[outcome.reason] };
+    }
     if (!makePicture) return { status: 'done', brief: outcome.brief, picture: false };
     const { id, url } = await makePicture({ roomId, brief: outcome.brief, area: areaOf(image), signal });
     // Only a picture that was made and shared goes in: a failed or stopped picture threw above.

@@ -140,7 +140,7 @@ async function main(): Promise<void> {
         prompt = GENERIC_PROMPT;
       } else if (setup === 'B') {
         const brief = await step(line, 'brief', () => describe({ roomId: ROOM, image: sketchImage }));
-        if (!brief.ok) throw Object.assign(new Error(), { name: `brief ${brief.reason}` });
+        if (!brief.ok) throw Object.assign(new Error(), { name: `brief ${brief.reason} (${brief.detail})` });
         line.subject = brief.brief.subject;
         prompt = buildImagePrompt(brief.brief);
         await checkContent(prompt); // the app's moderation step, free

@@ -77,6 +77,9 @@ const CONTACT_DETAILS = [
   /(?:^|\s)1[\s.-]8\d\d[\s.-]/u, // the separator after 1 keeps years (a 1850 map) out
 ];
 
+// The check's message, so a failed brief can say which check it was (describeSketch.ts).
+export const CONTACT_DETAILS_MESSAGE = 'has contact details';
+
 export function hasContactDetails(text: string): boolean {
   return CONTACT_DETAILS.some((pattern) => pattern.test(text));
 }
@@ -85,7 +88,7 @@ const description = (max: number) =>
   z
     .string()
     .transform(cleanDescription)
-    .pipe(z.string().min(1).max(max).refine((text) => !hasContactDetails(text), 'has contact details'));
+    .pipe(z.string().min(1).max(max).refine((text) => !hasContactDetails(text), CONTACT_DETAILS_MESSAGE));
 
 export const SketchBrief = z.object({
   subject: description(BRIEF_LIMITS.subject),
